@@ -18,6 +18,13 @@ public class AuthService
 
     public bool ValidatePassword(string password)
     {
+        // Das Standardpasswort steht im öffentlichen Quelltext: solange es gilt, meldet sich niemand an
+        if (string.IsNullOrEmpty(_appSettings.Password) || _appSettings.Password == AppSettings.DefaultPassword)
+        {
+            _logger.LogError("Anmeldung gesperrt: AppSettings:Password ist nicht gesetzt oder das Standardpasswort. Bitte ein eigenes Passwort setzen.");
+            return false;
+        }
+
         var isValid = !string.IsNullOrEmpty(password) &&
                       password == _appSettings.Password;
 

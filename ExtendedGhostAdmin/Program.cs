@@ -125,7 +125,7 @@ Log.Information("ExtendedGhostAdmin gestartet – Build vom {BuildTime:dd.MM.yyy
 // Das Standardpasswort steht im öffentlichen Quelltext und wäre ein offenes Tor
 var configuredPassword = builder.Configuration["AppSettings:Password"];
 if (string.IsNullOrEmpty(configuredPassword) || configuredPassword == ExtendedGhostAdmin.Models.AppSettings.DefaultPassword)
-    Log.Warning("AppSettings:Password ist das Standardpasswort. Bitte in appsettings.json oder per Umgebungsvariable ändern.");
+    Log.Warning("AppSettings:Password ist das Standardpasswort. Die Anmeldung bleibt gesperrt, bis ein eigenes Passwort gesetzt ist (appsettings.json oder Umgebungsvariable AppSettings__Password).");
 
 // Datenbank sicherstellen
 using (var scope = app.Services.CreateScope())
