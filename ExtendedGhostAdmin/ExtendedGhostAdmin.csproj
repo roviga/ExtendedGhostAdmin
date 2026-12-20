@@ -45,15 +45,27 @@
     <EmbeddedResource Include="wwwroot\lib\leaflet\images\*.png" LogicalName="leaflet/images/%(Filename)%(Extension)" />
   </ItemGroup>
 
-  <!-- Build-Stand: Commit-Hash aus der Umgebungsvariable GIT_SHA (Docker-Build) oder aus git (lokal) -->
+  <!-- Build-Stand: "<Tag>.<Commit-Hash>" (z. B. v0.1.0.d2486aa) aus der Umgebungsvariable GIT_SHA (Docker-Build) oder aus git (lokal); ohne Tag nur der Hash -->
   <Target Name="ResolveBuildCommit" BeforeTargets="BeforeCompile">
     <Exec Condition="'$(GIT_SHA)' == ''" Command="git rev-parse --short HEAD" ConsoleToMSBuild="true" ContinueOnError="true" EchoOff="true" IgnoreStandardErrorWarningFormat="true" IgnoreExitCode="true">
       <Output TaskParameter="ConsoleOutput" PropertyName="ResolvedGitSha" />
     </Exec>
+    <!-- Fehlermeldung von git (kein Tag vorhanden) darf nicht in die Ausgabe: stderr je Shell verwerfen -->
+    <Exec Condition="'$(OS)' == 'Windows_NT'" Command="git describe --tags --abbrev=0 2&gt;NUL" ConsoleToMSBuild="true" ContinueOnError="true" EchoOff="true" IgnoreStandardErrorWarningFormat="true" IgnoreExitCode="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="ResolvedGitTag" />
+    </Exec>
+    <Exec Condition="'$(OS)' != 'Windows_NT'" Command="git describe --tags --abbrev=0 2&gt;/dev/null" ConsoleToMSBuild="true" ContinueOnError="true" EchoOff="true" IgnoreStandardErrorWarningFormat="true" IgnoreExitCode="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="ResolvedGitTag" />
+    </Exec>
+    <PropertyGroup>
+      <BuildSha>$(GIT_SHA)$(ResolvedGitSha)</BuildSha>
+      <BuildVersion>$(BuildSha)</BuildVersion>
+      <BuildVersion Condition="'$(ResolvedGitTag)' != ''">$(ResolvedGitTag.Trim()).$(BuildSha)</BuildVersion>
+    </PropertyGroup>
     <ItemGroup>
       <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
         <_Parameter1>BuildCommit</_Parameter1>
-        <_Parameter2>$(GIT_SHA)$(ResolvedGitSha)</_Parameter2>
+        <_Parameter2>$(BuildVersion)</_Parameter2>
       </AssemblyAttribute>
     </ItemGroup>
   </Target>
