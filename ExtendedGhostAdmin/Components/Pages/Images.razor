@@ -398,8 +398,16 @@ else
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" @onclick="CloseDeleteDialog">Abbrechen</button>
-                    <button type="button" class="btn btn-danger" @onclick="DeleteImage">
-                        Löschen
+                    <button type="button" class="btn btn-danger" @onclick="DeleteImage" disabled="@_isDeleting">
+                        @if (_isDeleting)
+                        {
+                            <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                            <span>Lösche...</span>
+                        }
+                        else
+                        {
+                            <span>Löschen</span>
+                        }
                     </button>
                 </div>
             </div>
@@ -439,7 +447,7 @@ else
                         @if (_isDeleting)
                         {
                             <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-                            <span>Lösche...</span>
+                            <span>Lösche @_deleteDone von @_bulkDeleteList.Count...</span>
                         }
                         else
                         {
@@ -563,6 +571,7 @@ else
     private bool _selectAllOrphaned;
     private bool _selectAllOriginals;
     private List<GhostImage> _bulkDeleteList = new();
+    private int _deleteDone;
 
     private List<GhostUser> _ghostUsers = new();
 
@@ -858,8 +867,13 @@ else
         try
         {
             int success = 0, failed = 0;
+            _deleteDone = 0;
             foreach (var image in _bulkDeleteList)
             {
+                // Fortschritt sofort anzeigen, damit die Seite während des Löschens nicht stumm wirkt
+                _deleteDone++;
+                StateHasChanged();
+
                 if (await DeletionService.DeleteImageAsync(image))
                 {
                     success++;
@@ -893,8 +907,10 @@ else
 
     private async Task DeleteImage()
     {
-        if (_selectedImage == null) return;
+        if (_selectedImage == null || _isDeleting) return;
 
+        _isDeleting = true;
+        StateHasChanged();
         try
         {
             var success = await DeletionService.DeleteImageAsync(_selectedImage);
@@ -916,6 +932,11 @@ else
         catch (Exception ex)
         {
             _errorMessage = $"Fehler beim Löschen: {ex.Message}";
+        }
+        finally
+        {
+            _isDeleting = false;
+            StateHasChanged();
         }
     }
 

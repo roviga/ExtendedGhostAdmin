@@ -511,7 +511,12 @@ else
         }
     }
 
-    private void AddLog(string line) => _log.Add($"{DateTime.Now:HH:mm:ss}  {line}");
+    // Sofort anzeigen, damit der Fortschritt beim Umsetzen und Löschen live sichtbar ist
+    private void AddLog(string line)
+    {
+        _log.Add($"{DateTime.Now:HH:mm:ss}  {line}");
+        StateHasChanged();
+    }
 
     private static RenderFragment Status(bool done, bool ready, string note) => __builder =>
     {

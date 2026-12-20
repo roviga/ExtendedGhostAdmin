@@ -253,7 +253,18 @@ else
                                             <div class="small text-truncate">@image.FileName</div>
                                             @if (image.UsedInPosts.Count > 0)
                                             {
-                                                <div class="small text-muted text-truncate">@image.UsedInPosts[0].Title</div>
+                                                var firstUse = image.UsedInPosts[0];
+                                                var editorLink = EditorUrl(firstUse);
+                                                <div class="small text-muted text-truncate">
+                                                    @if (editorLink is not null)
+                                                    {
+                                                        <a href="@editorLink" target="_blank" rel="noopener" title="Im Ghost-Editor öffnen" @onclick:stopPropagation="true">@firstUse.Title</a>
+                                                    }
+                                                    else
+                                                    {
+                                                        @firstUse.Title
+                                                    }
+                                                </div>
                                             }
                                             else
                                             {
@@ -534,6 +545,16 @@ else
         {
             _isSaving = false;
         }
+    }
+
+    /// <summary>Link in den Ghost-Editor des Beitrags oder der Seite. Null bei Quellen ohne Editor (Tags, Benutzer, Websites).</summary>
+    private string? EditorUrl(PostReference post)
+    {
+        if (SelectedInstance is null || string.IsNullOrEmpty(post.PostId)) return null;
+        if (post.SourceType is not ("Post" or "Seite")) return null;
+
+        var kind = post.SourceType == "Seite" ? "page" : "post";
+        return $"{SelectedInstance.Url.TrimEnd('/')}/ghost/#/editor/{kind}/{post.PostId}";
     }
 
     private static string Truncate(string text, int length) =>
