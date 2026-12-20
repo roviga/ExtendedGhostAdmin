@@ -1,0 +1,382 @@
+@page "/settings"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@using WpImportCore
+@implements IDisposable
+@inject GhostConfigService ConfigService
+@inject WpImportSettings WpImport
+@inject IWpImport Import
+
+<PageTitle>Einstellungen</PageTitle>
+
+<HelpButton Title="Einstellungen"><SettingsHelp /></HelpButton>
+<h1>Ghost-Instanzen verwalten</h1>
+
+<div class="row">
+    <div class="col-md-8">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">Konfigurierte Instanzen</h5>
+                <span class="badge bg-secondary float-end">@_config.Instances.Count von @GhostConfig.MaxInstances</span>
+            </div>
+            <div class="card-body">
+                @if (_config.LoadError is { } loadError)
+                {
+                    <div class="alert alert-danger">@loadError</div>
+                }
+                @if (_config.Warning is { } warning)
+                {
+                    <div class="alert alert-warning">@warning</div>
+                }
+                @if (_config.Instances.Count == 0)
+                {
+                    <div class="alert alert-info">Keine Instanzen konfiguriert.</div>
+                }
+                else
+                {
+                    <table class="table table-striped align-middle">
+                        <thead>
+                            <tr>
+                                <th>Name</th>
+                                <th>URL</th>
+                                <th>Bilderverzeichnis</th>
+                                @if (SyncEnabled) { <th>WP-Import am PC</th> }
+                                <th class="text-end">Aktionen</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var instance in _config.Instances)
+                            {
+                                var status = SyncStatusOf(instance);
+                                <tr>
+                                    <td>@instance.Name</td>
+                                    <td>@instance.Url <a href="@instance.AdminUrl" target="_blank" rel="noopener" class="small text-nowrap ms-1">Ghost Admin <span class="bi bi-box-arrow-up-right" aria-hidden="true"></span></a></td>
+                                    <td class="text-truncate" style="max-width: 300px;" title="@instance.ImageFolderPath">@instance.ImageFolderPath</td>
+                                    @if (SyncEnabled)
+                                    {
+                                        <td class="small">
+                                            @if (!Import.IsAvailable)
+                                            {
+                                                <span class="text-muted" title="@Import.UnavailableReason">Agent nicht verbunden</span>
+                                            }
+                                            else if (status.InSync)
+                                            {
+                                                <span class="badge bg-success">synchron</span> <span class="text-muted">Platz @(status.Slot + 1)</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="badge bg-warning text-dark">@status.Text</span>
+                                            }
+                                        </td>
+                                    }
+                                    <td class="text-end text-nowrap">
+                                        @if (SyncEnabled && Import.IsAvailable && !status.InSync)
+                                        {
+                                            <button class="btn btn-sm btn-outline-success me-1" @onclick="() => OfferSync(instance)">Zum WP-Import übertragen</button>
+                                        }
+                                        <button class="btn btn-sm btn-outline-primary me-1" @onclick="() => EditInstance(instance)">Bearbeiten</button>
+                                        <button class="btn btn-sm btn-outline-danger" @onclick="() => DeleteInstance(instance)">Löschen</button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+
+                @if (_syncInstance is { } syncInstance)
+                {
+                    <div class="alert alert-info mb-0">
+                        <p class="mb-2">
+                            Zugangsdaten von <strong>@syncInstance.Name</strong> (@syncInstance.Url) in den <strong>WP-Import am PC</strong> übernehmen?
+                            Übertragen werden Name, URL und API-Schlüssel – sie landen in <code>config.txt</code> im Datenordner des Imports.
+                        </p>
+                        <div class="d-flex flex-wrap align-items-center gap-2">
+                            <label class="mb-0">Platz im WP-Import:</label>
+                            <select class="form-select form-select-sm w-auto" @bind="_syncSlot">
+                                @for (int i = 0; i < Import.State.GhostTargets.Count; i++)
+                                {
+                                    var target = Import.State.GhostTargets[i];
+                                    <option value="@i">Ghost-Instanz @(i + 1): @(target.IsConfigured ? $"{target.Label} – wird ersetzt" : "noch frei")</option>
+                                }
+                            </select>
+                            <button class="btn btn-sm btn-success" @onclick="SyncAsync" disabled="@(_syncing || Import.State.IsBusy)">
+                                @if (_syncing) { <span class="spinner-border spinner-border-sm me-1"></span> }
+                                Übertragen
+                            </button>
+                            <button class="btn btn-sm btn-outline-secondary" @onclick="() => _syncInstance = null">Nicht jetzt</button>
+                        </div>
+                        @if (Import.State.IsBusy) { <div class="small mt-2">Im WP-Import läuft gerade ein Ablauf – bitte danach übertragen.</div> }
+                    </div>
+                }
+                @if (_syncMessage != null)
+                {
+                    <div class="alert @(_syncFailed ? "alert-danger" : "alert-success") mt-2 mb-0">@_syncMessage</div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-4">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">@(_editingInstance.Id == null || _isNew ? "Neue Instanz" : "Instanz bearbeiten")</h5>
+            </div>
+            <div class="card-body">
+                <EditForm Model="_editingInstance" OnValidSubmit="SaveInstance">
+                    <DataAnnotationsValidator />
+                    <ValidationSummary />
+
+                    <div class="mb-3">
+                        <label class="form-label">Name</label>
+                        <InputText @bind-Value="_editingInstance.Name" class="form-control" placeholder="z.B. Produktion" />
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Ghost URL</label>
+                        <InputText @bind-Value="_editingInstance.Url" class="form-control" placeholder="https://mein-blog.de" />
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Admin API Key</label>
+                        <InputText @bind-Value="_editingInstance.AdminApiKey" class="form-control" type="password" placeholder="id:secret" />
+                        <div class="form-text">Format: {id}:{secret} aus den Ghost-Integrationen</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Content API Key (optional)</label>
+                        <InputText @bind-Value="_editingInstance.ContentApiKey" class="form-control" placeholder="Optional" />
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Lokaler Image-Ordner</label>
+                        <InputText @bind-Value="_editingInstance.ImageFolderPath" class="form-control" placeholder="C:\\Ghost\\content\\images oder /var/www/ghost/content/images" />
+                        <div class="form-text">Vollständiger Pfad zum Ghost content/images Ordner (Windows oder Linux)</div>
+                    </div>
+
+                    <div class="d-flex justify-content-between">
+                        <button type="button" class="btn btn-secondary" @onclick="ResetForm">Zurücksetzen</button>
+                        <button type="submit" class="btn btn-primary" disabled="@(_config.LoadError is not null || (_isNew && _config.IsFull))">Speichern</button>
+                    </div>
+                </EditForm>
+
+                @if (_isNew && _config.IsFull)
+                {
+                    <div class="alert alert-warning mt-3">Maximal @GhostConfig.MaxInstances Instanzen erreicht. Zum Anlegen zuerst eine Instanz löschen.</div>
+                }
+                @if (_formError is not null)
+                {
+                    <div class="alert alert-danger mt-3">@_formError</div>
+                }
+                @if (!string.IsNullOrEmpty(_message))
+                {
+                    <div class="alert alert-success mt-3">@_message</div>
+                }
+                @if (!string.IsNullOrEmpty(_folderWarning))
+                {
+                    <div class="alert alert-warning mt-3"><strong>Bildordner:</strong> @_folderWarning</div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private GhostConfig _config = new();
+    private GhostInstanceForm _editingInstance = new();
+    private bool _isNew = true;
+    private string? _message;
+    private string? _folderWarning;
+    private string? _formError;
+
+    // Abgleich mit dem WP-Import am PC (Agent oder lokal)
+    private GhostInstance? _syncInstance;
+    private int _syncSlot;
+    private bool _syncing, _syncFailed;
+    private string? _syncMessage;
+
+    private bool SyncEnabled => WpImport.Enabled;
+
+    private record SyncStatus(bool InSync, int Slot, string Text);
+
+    protected override void OnInitialized()
+    {
+        LoadConfig();
+        if (SyncEnabled) Import.Changed += OnImportChanged;
+    }
+
+    public void Dispose() => Import.Changed -= OnImportChanged;
+
+    // Agent verbunden/getrennt oder Zugangsdaten im Import geändert → Status neu anzeigen
+    private void OnImportChanged() => InvokeAsync(StateHasChanged);
+
+    private void LoadConfig()
+    {
+        _config = ConfigService.Load();
+    }
+
+    /// <summary>
+    /// Vergleicht eine Instanz mit den Plätzen des WP-Imports: gleiche URL und gleicher Schlüssel (per Fingerabdruck,
+    /// der Schlüssel selbst kommt nie vom PC zurück).
+    /// </summary>
+    private SyncStatus SyncStatusOf(GhostInstance instance)
+    {
+        var targets = Import.State.GhostTargets;
+        int slot = targets.FindIndex(t => KeyFingerprint.SameUrl(t.Url, instance.Url));
+        if (slot < 0) return new(false, -1, "nicht im WP-Import");
+
+        var target = targets[slot];
+        if (!target.HasKey) return new(false, slot, $"Platz {slot + 1}: Schlüssel fehlt");
+        if (target.KeyFingerprint != KeyFingerprint.Of(instance.AdminApiKey)) return new(false, slot, $"Platz {slot + 1}: anderer Schlüssel");
+        return new(true, slot, "");
+    }
+
+    private void OfferSync(GhostInstance instance)
+    {
+        _syncInstance = instance;
+        _syncMessage = null;
+        // Vorschlag: der Platz mit derselben Adresse, sonst ein freier, sonst der aktive
+        var targets = Import.State.GhostTargets;
+        int sameUrl = targets.FindIndex(t => KeyFingerprint.SameUrl(t.Url, instance.Url));
+        int free = targets.FindIndex(t => !t.IsConfigured);
+        _syncSlot = sameUrl >= 0 ? sameUrl : free >= 0 ? free : Math.Max(0, Import.State.ActiveGhost);
+    }
+
+    private async Task SyncAsync()
+    {
+        if (_syncInstance is not { } instance) return;
+        _syncing = true;
+        try
+        {
+            var result = await Import.ExecuteAsync(ImportCommand.SyncGhost(new GhostTargetSync
+            {
+                Index = _syncSlot,
+                Name = instance.Name,
+                Url = instance.Url,
+                AdminApiKey = instance.AdminApiKey,
+                ContentApiKey = instance.ContentApiKey
+            }));
+            _syncFailed = !result.Accepted;
+            _syncMessage = result.Accepted
+                ? $"„{instance.Name}“ ist jetzt Ghost-Instanz {_syncSlot + 1} im WP-Import am PC."
+                : $"Übertragen fehlgeschlagen: {result.Error}";
+            if (result.Accepted) _syncInstance = null;
+        }
+        finally
+        {
+            _syncing = false;
+        }
+    }
+
+    private void EditInstance(GhostInstance instance)
+    {
+        _editingInstance = new GhostInstanceForm
+        {
+            Id = instance.Id,
+            Name = instance.Name,
+            Url = instance.Url,
+            AdminApiKey = instance.AdminApiKey,
+            ContentApiKey = instance.ContentApiKey,
+            ImageFolderPath = instance.ImageFolderPath
+        };
+        _isNew = false;
+        _message = null;
+    }
+
+    private void DeleteInstance(GhostInstance instance)
+    {
+        _config.Instances.Remove(instance);
+        ConfigService.Save(_config);
+        LoadConfig();
+        ResetForm();
+    }
+
+    private void SaveInstance()
+    {
+        _formError = null;
+        if (_config.LoadError is not null)
+        {
+            _formError = _config.LoadError;
+            return;
+        }
+
+        var url = NormalizeUrl(_editingInstance.Url);
+        if (url is null)
+        {
+            _formError = "Die Ghost URL ist ungültig. Beispiel: https://mein-blog.de";
+            return;
+        }
+
+        string savedId;
+        if (_isNew)
+        {
+            savedId = Guid.NewGuid().ToString("N")[..8];
+            var instance = new GhostInstance
+            {
+                Id = savedId,
+                Name = _editingInstance.Name,
+                Url = url,
+                AdminApiKey = _editingInstance.AdminApiKey,
+                ContentApiKey = _editingInstance.ContentApiKey,
+                ImageFolderPath = _editingInstance.ImageFolderPath
+            };
+            if (!ConfigService.TryAddInstance(_config, instance))
+            {
+                _formError = $"Maximal {GhostConfig.MaxInstances} Instanzen sind erlaubt. Bitte zuerst eine Instanz löschen.";
+                return;
+            }
+        }
+        else
+        {
+            savedId = _editingInstance.Id ?? "";
+            var existing = _config.Instances.FirstOrDefault(i => i.Id == _editingInstance.Id);
+            if (existing != null)
+            {
+                existing.Name = _editingInstance.Name;
+                existing.Url = url;
+                existing.AdminApiKey = _editingInstance.AdminApiKey;
+                existing.ContentApiKey = _editingInstance.ContentApiKey;
+                existing.ImageFolderPath = _editingInstance.ImageFolderPath;
+            }
+        }
+
+        // Gleich prüfen, ob der Dienst den Bildordner lesen kann (gespeichert wird trotzdem)
+        _folderWarning = FolderDiagnostics.Check(_editingInstance.ImageFolderPath);
+
+        ConfigService.Save(_config);
+        LoadConfig();
+        ResetForm();
+        _message = "Instanz gespeichert.";
+
+        // Neue oder geänderte Zugangsdaten: gleich anbieten, sie in den WP-Import am PC zu übernehmen
+        var saved = _config.Instances.FirstOrDefault(i => i.Id == savedId);
+        if (saved != null && SyncEnabled && Import.IsAvailable && !SyncStatusOf(saved).InSync)
+            OfferSync(saved);
+    }
+
+    /// <summary>Ergänzt fehlendes https:// und entfernt nachgestellte Schrägstriche. Liefert null, wenn keine gültige http(s)-Adresse entsteht.</summary>
+    private static string? NormalizeUrl(string input)
+    {
+        var url = input.Trim();
+        if (url.Length == 0) return null;
+        if (!url.Contains("://")) url = "https://" + url;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return null;
+        return url.TrimEnd('/');
+    }
+
+    private void ResetForm()
+    {
+        _editingInstance = new GhostInstanceForm();
+        _isNew = true;
+        _message = null;
+    }
+
+    private class GhostInstanceForm
+    {
+        public string? Id { get; set; }
+        public string Name { get; set; } = "";
+        public string Url { get; set; } = "";
+        public string AdminApiKey { get; set; } = "";
+        public string ContentApiKey { get; set; } = "";
+        public string ImageFolderPath { get; set; } = "";
+    }
+}

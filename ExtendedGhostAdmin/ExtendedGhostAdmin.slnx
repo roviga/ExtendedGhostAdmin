@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="ExtendedGhostAdmin.csproj" />
+  <Project Path="../ExtendedGhostAdmin.Tests/ExtendedGhostAdmin.Tests.csproj" />
+  <Project Path="../WpImportCore/WpImportCore.csproj" />
+  <Project Path="../CSharpGhostImporter/CSharpGhostImporter.csproj" />
+</Solution>

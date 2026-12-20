@@ -1,0 +1,3 @@
+Inter Variable – dieselbe Schriftdatei wie im Ghost Admin.
+Copyright The Inter Project Authors (https://github.com/rsms/inter)
+Lizenz: SIL Open Font License 1.1 (https://openfontlicense.org)

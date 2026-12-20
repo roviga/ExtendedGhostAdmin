@@ -1,0 +1,36 @@
+<h3>Wozu?</h3>
+<p>
+    Holt Beiträge aus WordPress und legt sie in Ghost an. Bilder, Kategorien (als Themen), Schlagwörter und geschützte Inhalte
+    werden übernommen.
+</p>
+
+<h3>Betriebsarten</h3>
+<ul>
+    <li>
+        <strong>Agent:</strong> Du bedienst den Import hier. Die eigentliche Arbeit macht das Programm WpImport auf dem PC, das
+        Zugriff auf den WordPress-Export und die Bilder hat. Es verbindet sich mit dieser App und meldet sich mit dem Agent-Schlüssel an.
+    </li>
+    <li><strong>Local:</strong> Der Import läuft auf diesem Server.</li>
+    <li><strong>Off:</strong> Der Import ist ausgeschaltet.</li>
+</ul>
+<p>
+    Die Betriebsart stellst du in den appsettings unter <code>WpImport:Mode</code> ein.
+</p>
+
+<h3>Ablauf</h3>
+<ol>
+    <li>„Import-Einstellungen“: WordPress-URL und Export-Schlüssel, Ghost-URL und Admin-API-Schlüssel, Tier für passwortgeschützte Inhalte.</li>
+    <li>„Kategorien laden“, dann Kategorien wählen und die Beiträge abrufen.</li>
+    <li>„Mit Ghost abgleichen“ zeigt in der Liste, welche Beiträge schon in Ghost sind (Zuordnung über den Slug). „Prüfen &amp; korrigieren“ prüft bereits gesendete Beiträge und behebt Abweichungen.</li>
+    <li>„Senden“ legt die gewählten Beiträge in Ghost an oder aktualisiert sie. Mit „Nach dem Senden archivieren“ verschwinden sie aus der aktiven Liste.</li>
+</ol>
+
+<h3>Regeln und Zuordnungen</h3>
+<ul>
+    <li><strong>Importregeln:</strong> ignorierte Kategorien und Unter-Themen, die ohne Nachfrage übernommen werden.</li>
+    <li>
+        <strong>Slug-Zuordnungen:</strong> Hast du in Ghost die Adresse eines Beitrags geändert, ordnest du sie hier zu. Sonst legt
+        ein erneutes Senden einen zweiten Beitrag an.
+    </li>
+    <li><strong>Link-Entscheidungen:</strong> wie tote Links beim Import ersetzt werden.</li>
+</ul>

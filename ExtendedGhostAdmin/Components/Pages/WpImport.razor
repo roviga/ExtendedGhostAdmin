@@ -1,0 +1,1113 @@
+@page "/wp-import"
+@attribute [Authorize]
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@using ExtendedGhostAdmin.WpImport
+@using WpImportCore
+@using wp2ghost
+@implements IDisposable
+@inject WpImportSettings Settings
+@inject IWpImport Import
+@inject LinkSearchService Search
+@inject IJSRuntime JS
+
+<PageTitle>WP-Import</PageTitle>
+
+@if (!Settings.Enabled)
+{
+    <HelpButton Title="WP-Import"><WpImportHelp /></HelpButton>
+    <h1>WP-Import</h1>
+    <div class="alert alert-info mt-3">
+        <p class="mb-2"><strong>Der WP-Import ist auf diesem Server ausgeschaltet.</strong></p>
+        <p class="mb-0">
+            Einschalten mit <code>WpImport:Mode</code> in den appsettings: <code>Agent</code> (Bedienung hier, WP-JSON und Bilder
+            bleiben beim WP-Import-Agenten am PC) oder <code>Local</code> (alles in dieser App, nur am PC sinnvoll).
+        </p>
+    </div>
+}
+else
+{
+<div class="w2g">
+<header class="topbar">
+    <HelpButton Title="WP-Import"><WpImportHelp /></HelpButton>
+    <h1>WP-Import <small>WordPress → Ghost</small></h1>
+    <div class="topbar__status">
+        @if (Settings.IsAgent)
+        {
+            <span class="chip @(Import.IsAvailable ? "chip--ok" : "chip--warn")" title="WP-JSON und Bilder liegen am PC, nicht auf dem Server">
+                @(Import.IsAvailable ? $"Agent verbunden: {S.MachineName}" : "Agent nicht verbunden")
+            </span>
+        }
+        <span class="chip" title="@S.WpBaseUrl">WordPress: @Short(S.WpBaseUrl)</span>
+        @* Ziel für Senden, Prüfen und Abgleich *@
+        <span class="ghost-switch">
+            Ghost:
+            <span class="ghost-switch__options">
+                @for (int i = 0; i < S.GhostTargets.Count; i++)
+                {
+                    int index = i;
+                    var target = S.GhostTargets[index];
+                    <button class="ghost-switch__option @(index == S.ActiveGhost ? "is-active" : "") @(target.IsConfigured ? "" : "is-warn")"
+                            title="@(target.IsConfigured ? target.Url : "noch nicht eingerichtet")"
+                            disabled="@(Locked || index == S.ActiveGhost)"
+                            @onclick="() => SwitchGhost(index)">
+                        @target.Label
+                    </button>
+                }
+            </span>
+        </span>
+        <span class="chip" title="@S.DataDir">Daten@(Settings.IsAgent ? " am PC" : ""): @S.DataDir</span>
+    </div>
+    <nav class="tabs">
+        <button class="tab @(_tab == "posts" ? "is-active" : "")" @onclick='() => _tab = "posts"'>Posts</button>
+        <button class="tab @(_tab == "rules" ? "is-active" : "")" @onclick="ShowRulesAsync">Importregeln</button>
+        <button class="tab @(_tab == "settings" ? "is-active" : "")" @onclick="ShowSettings">Import-Einstellungen</button>
+    </nav>
+</header>
+
+@if (!Import.IsAvailable)
+{
+    <div class="alert alert-warning mt-3 mb-0">
+        <strong>@Import.UnavailableReason</strong>
+        @if (Settings.IsAgent)
+        {
+            <div class="small mt-1">
+                Start am PC: <code>WpImportAgent.exe</code> (Ordner <code>WpImportAgent</code>). Er verbindet sich von selbst mit dieser Seite;
+                Adresse und Schlüssel stehen in <code>agent.local.json</code> beim Agenten bzw. <code>WpImport:AgentKey</code> hier am Server.
+            </div>
+        }
+    </div>
+}
+
+@if (_commandError != null)
+{
+    <div class="alert alert-danger mt-3 mb-0">@_commandError</div>
+}
+
+<div class="layout">
+    <div class="main">
+        @if (_link != null && S.Prompt != null)
+        {
+            @* Toter Link: Ersatz suchen, in der Vorschau ansehen und direkt übernehmen *@
+            <section class="w2g-card assistant">
+                <h2>Toter Link – Ersatz suchen</h2>
+                <div class="assistant__facts">
+                    <div><span class="assistant__key">Linktext</span> @(_link.Text.Length > 0 ? _link.Text : "(ohne Text)")</div>
+                    <div><span class="assistant__key">Alte Adresse</span> <a href="@_link.Href" target="_blank" rel="noopener noreferrer">@_link.Href</a></div>
+                    <div><span class="assistant__key">Problem</span> @_link.Reason</div>
+                </div>
+
+                <form class="assistant__search" @onsubmit="() => SearchAsync()" @onsubmit:preventDefault>
+                    <input type="search" @bind="_searchQuery" placeholder="Suchbegriff" />
+                    <button class="w2g-btn" type="submit" disabled="@_searching">Suchen</button>
+                    <a class="w2g-btn" href="@("https://www.google.com/search?q=" + Uri.EscapeDataString(_searchQuery))" target="_blank" rel="noopener noreferrer">Bei Google suchen ↗</a>
+                </form>
+
+                <div class="assistant__body">
+                    <div class="assistant__results">
+                        @if (_searching) { <p class="hint">Suche läuft …</p> }
+                        @if (_searchError != null) { <p class="hint assistant__error">@_searchError</p> }
+                        @if (!_searching && _searchError == null && _suggestions.Count == 0) { <p class="hint">Keine Treffer. Suchbegriff ändern oder eine Adresse rechts eintragen.</p> }
+                        @foreach (var suggestion in _suggestions)
+                        {
+                            <div class="suggestion @(suggestion.Url == _previewUrl ? "is-active" : "")">
+                                <div class="suggestion__title">
+                                    @if (suggestion.Source == "Archiv") { <span class="w2g-badge w2g-badge--warn">Archiv</span> }
+                                    @suggestion.Title
+                                </div>
+                                <div class="suggestion__url">@suggestion.Url</div>
+                                @if (suggestion.Snippet.Length > 0) { <div class="suggestion__snippet">@suggestion.Snippet</div> }
+                                <div class="suggestion__actions">
+                                    <button class="w2g-btn w2g-btn--small" @onclick="() => Preview(suggestion.Url)">Vorschau</button>
+                                    <button class="w2g-btn w2g-btn--small w2g-btn--primary" @onclick="() => Adopt(suggestion.Url)">Übernehmen</button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="assistant__preview">
+                        <form class="assistant__address" @onsubmit="() => Preview(_addressInput)" @onsubmit:preventDefault>
+                            <input type="url" @bind="_addressInput" placeholder="https://… Adresse eingeben oder einen Treffer wählen" />
+                            <button class="w2g-btn w2g-btn--small" type="submit">Anzeigen</button>
+                            <button class="w2g-btn w2g-btn--small w2g-btn--primary" type="button" disabled="@(!IsWebAddress(_addressInput))" @onclick="() => Adopt(_addressInput)">Diese Adresse übernehmen</button>
+                        </form>
+                        @if (_previewUrl.Length > 0)
+                        {
+                            <iframe class="assistant__frame" src="@_previewUrl" title="Vorschau" referrerpolicy="no-referrer"
+                                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+                            <p class="hint">
+                                Bleibt die Vorschau leer, verbietet die Seite das Einbetten –
+                                <a href="@_previewUrl" target="_blank" rel="noopener noreferrer">in neuem Tab öffnen ↗</a>.
+                                Klickst du in der Vorschau weiter, bitte die gewünschte Adresse oben eintragen: die Oberfläche kann sie aus der Vorschau nicht auslesen.
+                            </p>
+                        }
+                        else
+                        {
+                            <div class="assistant__placeholder">„Vorschau“ bei einem Treffer zeigt die Seite hier an.</div>
+                        }
+                    </div>
+                </div>
+                <p class="hint">Beibehalten oder Löschen wählst du rechts bei der Rückfrage.</p>
+            </section>
+        }
+
+        @if (_tab == "posts")
+        {
+            <section class="w2g-card">
+                <div class="card__head">
+                    <h2>Statistik @if (_stats != null) { <span class="count">Stand @_stats.ComputedAt.ToString("dd.MM.yyyy HH:mm")</span> }</h2>
+                    <button class="w2g-btn w2g-btn--small" disabled="@(!Import.IsAvailable || _statsLoading)" @onclick="LoadStatisticsAsync">
+                        @(_statsLoading ? "Wird ermittelt …" : "Aktualisieren")
+                    </button>
+                </div>
+                @if (_stats is { } st)
+                {
+                    int percent = st.WpTotal == 0 ? 0 : (int)Math.Round(100.0 * st.ImportedTotal / st.WpTotal);
+                    @if (st.GhostChecked)
+                    {
+                        <div class="stats-progress" title="@st.ImportedTotal von @st.WpTotal importiert">
+                            <div class="stats-progress__bar" style="width:@(percent)%"></div>
+                        </div>
+                        <p class="stats-headline"><strong>@st.ImportedTotal von @st.WpTotal</strong> Beiträgen und Seiten aus WordPress sind in @st.GhostLabel importiert (@percent %).</p>
+                    }
+                    <div class="stats-grid">
+                        <div class="stats-tile"><span class="stats-tile__value">@st.WpTotal</span><span class="stats-tile__label">in WordPress<br /><small>@st.WpPosts Beiträge · @st.WpPages Seiten</small></span></div>
+                        <div class="stats-tile stats-tile--ok"><span class="stats-tile__value">@(st.GhostChecked ? st.ImportedTotal.ToString() : "–")</span><span class="stats-tile__label">schon in Ghost<br /><small>@(st.GhostChecked ? $"{st.ImportedPosts} Beiträge · {st.ImportedPages} Seiten" : "nicht geprüft")</small></span></div>
+                        <div class="stats-tile stats-tile--warn"><span class="stats-tile__value">@st.FetchedNotImported</span><span class="stats-tile__label">abgerufen, noch nicht in Ghost</span></div>
+                        <div class="stats-tile"><span class="stats-tile__value">@st.NotFetched</span><span class="stats-tile__label">noch nicht abgerufen</span></div>
+                        <div class="stats-tile"><span class="stats-tile__value">@(st.FetchedOpen + st.FetchedArchived)</span><span class="stats-tile__label">lokal abgerufen<br /><small>@st.FetchedOpen offen · @st.FetchedArchived archiviert</small></span></div>
+                    </div>
+                    @if (st.Note != null) { <p class="hint">@st.Note</p> }
+                    @if (st.GhostChecked && st.GhostTotal > st.ImportedTotal)
+                    {
+                        <p class="hint">@st.GhostLabel enthält insgesamt @st.GhostTotal Beiträge/Seiten – @(st.GhostTotal - st.ImportedTotal) davon stammen nicht (erkennbar) aus diesem WordPress.</p>
+                    }
+                }
+                else if (_statsLoading)
+                {
+                    <p class="hint">Frage WordPress und Ghost ab …</p>
+                }
+                else
+                {
+                    <p class="hint">Zeigt, wie viele WordPress-Beiträge und -Seiten schon in Ghost sind. „Aktualisieren“ fragt WordPress und Ghost ab.</p>
+                }
+            </section>
+
+            <section class="w2g-card">
+                <h2>Abläufe</h2>
+                <div class="actions">
+                    <button class="w2g-btn w2g-btn--primary" disabled="@Locked" @onclick="() => RunAsync(ImportCommand.Fetch(SelectedCategories))">
+                        Von WordPress abrufen@(SelectedCategories.Count > 0 ? $" ({SelectedCategories.Count} Kategorie{(SelectedCategories.Count == 1 ? "" : "n")})" : "")
+                    </button>
+                    <button class="w2g-btn w2g-btn--primary" disabled="@(Locked || SelectedActive.Count == 0 || !S.GhostConfigured)" @onclick="Send">
+                        An @S.ActiveGhostLabel senden (@SelectedActive.Count)
+                    </button>
+                    <button class="w2g-btn" disabled="@(Locked || !S.GhostConfigured)" @onclick="() => RunAsync(ImportCommand.Of(ImportCommandKind.Check))">Prüfen &amp; korrigieren</button>
+                    <button class="w2g-btn" disabled="@(Locked || !S.GhostConfigured)" @onclick="() => RunAsync(ImportCommand.Of(ImportCommandKind.Compare))">Mit Ghost abgleichen</button>
+                </div>
+                <p class="hint">
+                    Rückfragen (tote Links, primäre Kategorie, Untertag, „?“-Fälle) erscheinen rechts im Ablauf.
+                    Gesendet, geprüft und abgeglichen wird mit der oben gewählten Ghost-Instanz.
+                    @if (Import.IsAvailable && !S.GhostConfigured)
+                    {
+                        <span> Für das Senden bitte zuerst unter „Import-Einstellungen“ Ghost-URL und Admin-API-Schlüssel von @S.ActiveGhostLabel eintragen.</span>
+                    }
+                </p>
+                <details class="more" open="@(_categories != null)" @ontoggle="LoadCategoriesOnOpenAsync">
+                    <summary>Nur bestimmte Kategorien abrufen@(SelectedCategories.Count > 0 ? $": {string.Join(", ", SelectedCategories.Select(c => c.Name))}" : "")</summary>
+                    @if (_categoriesLoading)
+                    {
+                        <p class="hint">Lade Kategorien von WordPress …</p>
+                    }
+                    else if (_categories == null)
+                    {
+                        <button class="w2g-btn w2g-btn--small" disabled="@(!Import.IsAvailable)" @onclick="LoadCategoriesAsync">Kategorien laden</button>
+                    }
+                    else
+                    {
+                        <div class="category-picker">
+                            <div class="filters">
+                                <input type="search" placeholder="Kategorie suchen" @bind="_categorySearch" @bind:event="oninput" />
+                                <button class="w2g-btn w2g-btn--small" disabled="@(_selectedCategoryIds.Count == 0)" @onclick="() => _selectedCategoryIds.Clear()">Auswahl aufheben</button>
+                                <button class="w2g-btn w2g-btn--small" @onclick="LoadCategoriesAsync">Neu laden</button>
+                            </div>
+                            <div class="category-list">
+                                @foreach (var category in VisibleCategories)
+                                {
+                                    <label class="check" @key="category.Id">
+                                        <input type="checkbox" checked="@_selectedCategoryIds.Contains(category.Id)" @onchange="e => ToggleCategory(category.Id, (bool)e.Value!)" />
+                                        @CategoryPath(category) <span class="count">(@category.Count)</span>
+                                    </label>
+                                }
+                                @if (VisibleCategories.Count == 0) { <p class="hint">Keine Kategorie passt zur Suche.</p> }
+                            </div>
+                        </div>
+                    }
+                    <p class="hint">
+                        Ohne Auswahl werden wie bisher alle Beiträge und Seiten abgerufen. Mit Auswahl nur Beiträge dieser Kategorien
+                        (inkl. Unterkategorien). Braucht das WordPress-Plugin „RBR Export to Ghost“ ab Version 1.1.0.
+                    </p>
+                </details>
+                <details class="more">
+                    <summary>Alle Beiträge neu abrufen</summary>
+                    <p class="hint">
+                        Bereits abgerufene Beiträge werden beim Abruf nur nach Rückfrage erneut geholt. Zurücksetzen leert die Liste der
+                        abgefragten Beiträge und löscht die offenen Dateien, sodass der nächste Abruf alle Beiträge ohne Rückfrage neu holt.
+                    </p>
+                    <label class="check"><input type="checkbox" @bind="_confirmReset" /> Ja, Liste der abgefragten Beiträge zurücksetzen</label>
+                    <button class="w2g-btn w2g-btn--danger" disabled="@(Locked || !_confirmReset)" @onclick="ResetProcessed">Zurücksetzen</button>
+                </details>
+            </section>
+
+            <section class="w2g-card">
+                <div class="card__head">
+                    <h2>Abgerufene Posts <span class="count">@Visible.Count von @_rows.Count</span></h2>
+                    <div class="filters">
+                        <select @bind="_filter">
+                            <option value="active">Offen</option>
+                            <option value="archived">Archiviert</option>
+                            <option value="all">Alle</option>
+                        </select>
+                        <input type="search" placeholder="Titel oder ID suchen" @bind="_search" @bind:event="oninput" />
+                    </div>
+                </div>
+
+                <div class="selectbar">
+                    <span>Bereich:</span>
+                    <input type="number" placeholder="Von ID" @bind="_fromId" />
+                    <input type="number" placeholder="Bis ID" @bind="_toId" />
+                    <button class="w2g-btn w2g-btn--small" @onclick="SelectRange">auswählen</button>
+                    <button class="w2g-btn w2g-btn--small" @onclick="SelectVisible">alle sichtbaren</button>
+                    <button class="w2g-btn w2g-btn--small" disabled="@(_selected.Count == 0)" @onclick="() => _selected.Clear()">Auswahl aufheben</button>
+                    <span class="spacer"></span>
+                    <span class="count">@_selected.Count ausgewählt</span>
+                    <button class="w2g-btn w2g-btn--small" disabled="@(Locked || SelectedActive.Count == 0)" @onclick="() => MoveAsync(ImportCommandKind.Archive, SelectedActive)">Archivieren</button>
+                    <button class="w2g-btn w2g-btn--small" disabled="@(Locked || SelectedArchived.Count == 0)" @onclick="() => MoveAsync(ImportCommandKind.Restore, SelectedArchived)">Zurückholen</button>
+                </div>
+
+                @if (_rows.Count == 0)
+                {
+                    <p class="empty">@(Import.IsAvailable ? "Noch keine Posts abgerufen. „Von WordPress abrufen“ holt sie in den Datenordner." : "Die Post-Liste kommt vom Agenten am PC.")</p>
+                }
+                else
+                {
+                    <div class="tablewrap">
+                        <table class="posts">
+                            <thead>
+                                <tr>
+                                    <th class="col-check"></th>
+                                    <th class="col-id">ID</th>
+                                    <th>Titel</th>
+                                    <th class="col-date">Datum</th>
+                                    <th>Kategorien</th>
+                                    <th class="col-num" title="Bilder">Bilder</th>
+                                    <th class="col-num" title="Videos">Videos</th>
+                                    <th class="col-num" title="Kommentare">Komm.</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in Visible)
+                                {
+                                    <tr class="@(_selected.Contains(row.WpId) ? "is-selected" : "")" @key="row.WpId">
+                                        <td class="col-check"><input type="checkbox" checked="@_selected.Contains(row.WpId)" @onchange="e => Toggle(row.WpId, (bool)e.Value!)" /></td>
+                                        <td class="col-id">@row.WpId</td>
+                                        <td class="col-title" title="@row.GhostSlug">
+                                            @if (WordPressUrl(row.WpId) is { } wpUrl)
+                                            {
+                                                <a class="wp-link" href="@wpUrl" target="_blank" rel="noopener noreferrer" title="Original in WordPress öffnen">↗</a>
+                                            }
+                                            @row.Title
+                                        </td>
+                                        <td class="col-date">@(row.Date?.ToString("dd.MM.yyyy") ?? "—")</td>
+                                        <td class="col-cats">@string.Join(", ", row.Categories)</td>
+                                        <td class="col-num">@row.Images</td>
+                                        <td class="col-num">@(row.Videos > 0 ? row.Videos.ToString() : "")</td>
+                                        <td class="col-num">@(row.Comments > 0 ? row.Comments.ToString() : "")</td>
+                                        <td>
+                                            @if (row.Archived) { <span class="w2g-badge w2g-badge--muted">archiviert</span> }
+                                            @switch (row.Ghost)
+                                            {
+                                                case GhostState.Present: <span class="w2g-badge w2g-badge--ok">in @S.ActiveGhostLabel</span> break;
+                                                case GhostState.WrongDate: <span class="w2g-badge w2g-badge--warn">in @S.ActiveGhostLabel, Datum weicht ab</span> break;
+                                                case GhostState.Missing: <span class="w2g-badge">nicht in @S.ActiveGhostLabel</span> break;
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    @if (S.GhostCheckedAt is DateTime checkedAt)
+                    {
+                        <p class="hint">Stand des Abgleichs mit @S.ActiveGhostLabel: @checkedAt.ToString("dd.MM.yyyy HH:mm")</p>
+                    }
+                    else
+                    {
+                        <p class="hint">Ob ein Post schon in @S.ActiveGhostLabel ist, zeigt die Liste nach „Mit Ghost abgleichen“.</p>
+                    }
+                }
+            </section>
+        }
+        else if (_tab == "rules")
+        {
+            <section class="w2g-card">
+                <h2>Ablauf-Regeln</h2>
+                @if (_rules == null)
+                {
+                    <p class="hint">@(Import.IsAvailable ? "Lade Importregeln …" : "Die Importregeln kommen vom Agenten am PC.")</p>
+                }
+                else
+                {
+                    <div class="form">
+                        <label>Ignorierte Kategorien <span class="hint">(mit Komma getrennt – werden weder als Tag noch als Schlagwort übernommen)</span>
+                            <input type="text" @bind="_ignoredCategories" placeholder="z. B. Allgemein, Uncategorized" />
+                        </label>
+                        <label>Status in Ghost
+                            <select @bind="_rules.PostStatus">
+                                <option value="@ImportRules.StatusPublished">Veröffentlicht (wie bisher)</option>
+                                <option value="@ImportRules.StatusDraft">Entwurf – neue Posts zuerst nachbearbeiten</option>
+                            </select>
+                            <span class="hint">Bei „Entwurf“ behalten bereits vorhandene Posts beim Aktualisieren ihren Status.</span>
+                        </label>
+
+                        <fieldset class="instance">
+                            <legend>Bereits importierte Inhalte</legend>
+                            <label class="check"><input type="checkbox" @bind="_rules.SkipExistingInGhost" /> Beiträge und Seiten, die es in Ghost schon gibt, überspringen</label>
+                            <span class="hint">
+                                Erkannt am Slug (bzw. an der Slug-Zuordnung) in Ghost-Beiträgen und -Seiten der gewählten Ghost-Instanz.
+                                Beim Abruf von WordPress werden sie gar nicht erst heruntergeladen, beim Senden nicht überschrieben.
+                                Aus: wie früher – alles abrufen und vorhandene Posts beim Senden aktualisieren.
+                            </span>
+                        </fieldset>
+
+                        <fieldset class="instance">
+                            <legend>Rückfragen beim Senden</legend>
+                            <label class="check"><input type="checkbox" @bind="_rules.AskPrimaryCategory" /> Bei mehreren Kategorien nach der primären fragen <span class="hint">(aus: die erste aus WordPress wird primär)</span></label>
+                            <label class="check"><input type="checkbox" @bind="_rules.AskSubTags" /> Vor jedem Post nach Untertags fragen</label>
+                            @if (!_rules.AskSubTags)
+                            {
+                                <label>Untertags ohne Nachfrage <span class="hint">(mit Komma getrennt, leer = keine)</span>
+                                    <input type="text" @bind="_rules.DefaultSubTags" placeholder="z. B. Reisen" />
+                                </label>
+                            }
+                            <label class="check"><input type="checkbox" @bind="_rules.CheckLinks" /> Links prüfen und bei toten Links nachfragen <span class="hint">(aus: nur offensichtlich kaputte Adressen werden repariert)</span></label>
+                            <label class="check"><input type="checkbox" @bind="_rules.CheckQuestionMarks" /> Textstellen mit mehreren „?“ (verlorene Zeichen) melden und nachfragen</label>
+                            <label>Nach dem Senden archivieren
+                                <select @bind="_rules.ArchiveAfterSend">
+                                    <option value="@ImportRules.ArchiveAsk">fragen</option>
+                                    <option value="@ImportRules.ArchiveAlways">immer</option>
+                                    <option value="@ImportRules.ArchiveNever">nie</option>
+                                </select>
+                            </label>
+                        </fieldset>
+
+                        <fieldset class="instance">
+                            <legend>Inhalt</legend>
+                            <label class="check"><input type="checkbox" @bind="_rules.IncludeComments" /> WordPress-Kommentare als Block ans Beitragsende übernehmen</label>
+                            <label>Tier für passwortgeschützte Inhalte <span class="hint">(Name oder Slug in Ghost; geschützte Bereiche kommen ans Beitragsende hinter die Mitgliedersperre, Beiträge mit WordPress-Kennwort sind ganz nur für dieses Tier)</span>
+                                <input type="text" @bind="_rules.ProtectedTier" placeholder="Family" />
+                            </label>
+                            <label class="check"><input type="checkbox" @bind="_rules.KeywordsAsMeta" /> Schlagwörter und SEO-Keywords als <code>&lt;meta name="keywords"&gt;</code> setzen</label>
+                            <label class="check"><input type="checkbox" @bind="_rules.RewriteInternalLinks" /> Links auf eigene WordPress-Beiträge auf die Ghost-Adresse umschreiben</label>
+                        </fieldset>
+
+                        <div class="actions">
+                            <button class="w2g-btn w2g-btn--primary" disabled="@Locked" @onclick="SaveRulesAsync">Regeln speichern</button>
+                            @if (_rulesMessage != null) { <span class="hint">@_rulesMessage</span> }
+                        </div>
+                    </div>
+                    <p class="hint">
+                        Gespeichert in <code>import_rules.json</code> im Datenordner@(Settings.IsAgent ? " am PC" : "") – auch das Konsolenprogramm hält sich daran.
+                        Gilt für alle Ghost-Instanzen; geändert werden kann nur, solange kein Ablauf läuft.
+                    </p>
+                }
+            </section>
+
+            <section class="w2g-card">
+                <div class="card__head">
+                    <h2>Link-Entscheidungen <span class="count">@VisibleDecisions.Count von @_decisions.Count</span></h2>
+                    <div class="filters">
+                        <input type="search" placeholder="Text oder Adresse suchen" @bind="_decisionSearch" @bind:event="oninput" />
+                    </div>
+                </div>
+                <p class="hint">
+                    Gemerkte Antworten auf die Rückfragen zu toten Links und „?“-Textstellen. Sie gelten bei späteren Importen als Vorschlag (Enter).
+                    Löschen bedeutet: beim nächsten Mal wird wieder gefragt.
+                </p>
+                @if (_decisions.Count == 0)
+                {
+                    <p class="empty">Noch keine Entscheidungen gespeichert.</p>
+                }
+                else
+                {
+                    <div class="tablewrap">
+                        <table class="posts rules-table">
+                            <thead>
+                                <tr>
+                                    <th>Art</th>
+                                    <th>Linktext / Textstelle</th>
+                                    <th>Adresse</th>
+                                    <th>Entscheidung</th>
+                                    <th>Ersetzen durch</th>
+                                    <th class="col-actions"></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in VisibleDecisions)
+                                {
+                                    <tr @key="row.Key" class="@(row.IsDirty ? "is-selected" : "")">
+                                        <td>@(row.IsTextProblem ? "Text „?“" : "Link")</td>
+                                        <td class="col-title" title="@row.Original.LinkText">@row.Original.LinkText</td>
+                                        <td class="col-cats" title="@row.Original.LinkHref">@(row.IsTextProblem ? "" : row.Original.LinkHref)</td>
+                                        <td>
+                                            <select @bind="row.Decision">
+                                                <option value="keep">beibehalten</option>
+                                                <option value="delete">@(row.IsTextProblem ? "Zeichen löschen" : "Link löschen")</option>
+                                                <option value="edit">ersetzen</option>
+                                            </select>
+                                        </td>
+                                        <td>
+                                            @if (row.Decision == "edit")
+                                            {
+                                                <input type="text" @bind="row.NewUrl" placeholder="@(row.IsTextProblem ? "neuer Text" : "https://…")" />
+                                            }
+                                        </td>
+                                        <td class="col-actions">
+                                            <button class="w2g-btn w2g-btn--small w2g-btn--primary" disabled="@(Locked || !row.IsDirty)" @onclick="() => SaveDecisionAsync(row)">Speichern</button>
+                                            <button class="w2g-btn w2g-btn--small w2g-btn--danger" disabled="@Locked" @onclick="() => DeleteDecisionAsync(row)">Löschen</button>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </section>
+
+            <section class="w2g-card">
+                <div class="card__head">
+                    <h2>Slug-Zuordnungen für @S.ActiveGhostLabel <span class="count">@_slugRows.Count</span></h2>
+                </div>
+                <p class="hint">
+                    Liegt ein WordPress-Beitrag in Ghost unter einem anderen Slug, wird er über diese Zuordnung gefunden und aktualisiert statt doppelt angelegt.
+                    „ignorieren“ blendet einen Ghost-Post beim Abgleich aus. Jede Ghost-Instanz hat eigene Zuordnungen – oben umschalten.
+                </p>
+                <div class="tablewrap">
+                    <table class="posts rules-table">
+                        <thead>
+                            <tr>
+                                <th>Ghost-Slug</th>
+                                <th class="col-wpid">WordPress-ID</th>
+                                <th>WordPress-Beitrag</th>
+                                <th class="col-actions"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var row in _slugRows)
+                            {
+                                <tr @key="row.GhostSlug" class="@(row.IsDirty ? "is-selected" : "")">
+                                    <td class="col-title" title="@row.GhostSlug">@row.GhostSlug</td>
+                                    <td class="col-wpid"><input type="number" min="0" @bind="row.WpId" placeholder="ignorieren" /></td>
+                                    <td class="col-cats">@(row.WpId is null or 0 ? "ignorieren" : row.WpTitle ?? "(nicht abgerufen)")</td>
+                                    <td class="col-actions">
+                                        <button class="w2g-btn w2g-btn--small w2g-btn--primary" disabled="@(Locked || !row.IsDirty)" @onclick="() => SaveSlugAsync(row.GhostSlug, row.WpId)">Speichern</button>
+                                        <button class="w2g-btn w2g-btn--small w2g-btn--danger" disabled="@Locked" @onclick="() => DeleteSlugAsync(row.GhostSlug)">Löschen</button>
+                                    </td>
+                                </tr>
+                            }
+                            <tr>
+                                <td><input type="text" @bind="_newSlug" placeholder="neuer Ghost-Slug" /></td>
+                                <td class="col-wpid"><input type="number" min="0" @bind="_newSlugWpId" placeholder="leer = ignorieren" /></td>
+                                <td class="col-cats">@(_newSlugWpId is > 0 ? _rows.FirstOrDefault(r => r.WpId == _newSlugWpId)?.Title ?? "(nicht abgerufen)" : "")</td>
+                                <td class="col-actions">
+                                    <button class="w2g-btn w2g-btn--small" disabled="@(Locked || string.IsNullOrWhiteSpace(_newSlug))" @onclick="AddSlugAsync">Hinzufügen</button>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        }
+        else
+        {
+            <section class="w2g-card">
+                <h2>Import-Einstellungen</h2>
+                <div class="form">
+                    <label>WordPress-URL
+                        <input type="url" @bind="_wpUrl" placeholder="https://www.beispiel.at" />
+                    </label>
+                    <label>WordPress-Export-Schlüssel <span class="hint">(für passwortgeschützte Inhalte – in WordPress unter Werkzeuge → RBR Export; @(S.HasWpExportKey ? "gesetzt – leer lassen, um ihn zu behalten" : "noch nicht gesetzt"))</span>
+                        <input type="password" @bind="_wpExportKey" autocomplete="off" />
+                    </label>
+                    <label>Maximale Anzahl Beiträge pro Abruf <span class="hint">(leer = alle)</span>
+                        <input type="number" @bind="_maxPosts" min="1" />
+                    </label>
+                    @for (int i = 0; i < _ghostForms.Count; i++)
+                    {
+                        int index = i;
+                        var form = _ghostForms[index];
+                        <fieldset class="instance @(index == S.ActiveGhost ? "is-active" : "")">
+                            <legend>Ghost-Instanz @(index + 1)@(index == S.ActiveGhost ? " (aktiv)" : "")</legend>
+                            <label>Name <span class="hint">(erscheint im Umschalter oben, z. B. „Test“ oder „Live“)</span>
+                                <input type="text" @bind="form.Name" placeholder="Ghost @(index + 1)" />
+                            </label>
+                            <label>Ghost-URL <span class="hint">(öffentliche Adresse der Seite – sie wird auch für interne Links verwendet)</span>
+                                <input type="url" @bind="form.Url" placeholder="https://blog.beispiel.at" />
+                            </label>
+                            <label>Ghost Admin-API-Schlüssel <span class="hint">(@(form.HasKey ? "gesetzt – leer lassen, um ihn zu behalten" : "noch nicht gesetzt"))</span>
+                                <input type="password" @bind="form.AdminKey" autocomplete="off" placeholder="id:secret" />
+                            </label>
+                        </fieldset>
+                    }
+                    <label>Name der ZIP-Datei für den Export
+                        <input type="text" @bind="_zipPath" />
+                    </label>
+                    <div class="actions">
+                        <button class="w2g-btn w2g-btn--primary" disabled="@Locked" @onclick="SaveSettingsAsync">Speichern</button>
+                        @if (_settingsMessage != null) { <span class="hint">@_settingsMessage</span> }
+                    </div>
+                </div>
+                <p class="hint">
+                    Gespeichert wird in <code>config.txt</code> im Datenordner@(Settings.IsAgent ? " am PC" : "") – dieselbe Datei, die auch das Konsolenprogramm liest.
+                    Das Archiv gilt für beide Ghost-Instanzen gemeinsam.
+                    Bitte Konsole und Oberfläche nicht gleichzeitig auf demselben Datenordner arbeiten lassen.
+                    Die Ghost-Instanzen hier gelten nur für den WP-Import; Bilder und Tags verwenden die Instanzen unter <a href="settings">Einstellungen</a>.
+                </p>
+            </section>
+        }
+    </div>
+
+    <aside class="side">
+        <section class="w2g-card w2g-card--log">
+            <div class="card__head">
+                <h2>
+                    Ablauf
+                    @if (S.IsBusy) { <span class="w2g-badge w2g-badge--run">@S.CurrentTask läuft</span> }
+                </h2>
+                <div>
+                    <button class="w2g-btn w2g-btn--small" disabled="@(!Import.IsAvailable || !S.IsBusy)" @onclick="() => RunAsync(ImportCommand.Of(ImportCommandKind.Cancel))" title="Bricht bei der nächsten Rückfrage ab">Abbrechen</button>
+                    <button class="w2g-btn w2g-btn--small" disabled="@Locked" @onclick="() => RunAsync(ImportCommand.Of(ImportCommandKind.ClearLog))">Leeren</button>
+                </div>
+            </div>
+
+            <div class="log" id="log">
+                @foreach (string line in Import.GetLines())
+                {
+                    <div class="log__line @LineClass(line)">@line</div>
+                }
+            </div>
+
+            @if (S.Prompt is string prompt)
+            {
+                <div class="prompt">
+                    <div class="prompt__label">Rückfrage</div>
+                    <div class="prompt__text">@prompt.Trim()</div>
+                    <div class="prompt__options">
+                        @foreach (var option in PromptOptions.Parse(prompt))
+                        {
+                            <button class="w2g-btn w2g-btn--option" @onclick="() => Reply(option.Value)">@option.Label</button>
+                        }
+                    </div>
+                    <form class="prompt__input" @onsubmit="() => Reply(_answer)" @onsubmit:preventDefault>
+                        <input id="answer" type="text" @bind="_answer" @bind:event="oninput" placeholder="Antwort eingeben …" autocomplete="off" />
+                        <button class="w2g-btn w2g-btn--primary" type="submit">Senden</button>
+                    </form>
+                </div>
+            }
+            else if (!S.IsBusy)
+            {
+                <p class="hint">Kein Ablauf aktiv.</p>
+            }
+        </section>
+    </aside>
+</div>
+</div>
+}
+
+@code {
+    private string _tab = "posts";
+    private List<PostRow> _rows = new();
+    private readonly HashSet<int> _selected = new();
+    private string _filter = "active";
+    private string _search = "";
+    private int? _fromId, _toId;
+    private bool _confirmReset;
+
+    // Statistik (WordPress/Ghost werden abgefragt – darum einmal beim Öffnen und dann auf Anforderung)
+    private ImportStatisticsResult? _stats;
+    private bool _statsLoading;
+
+    private async Task LoadStatisticsAsync()
+    {
+        if (_statsLoading || !Import.IsAvailable) return;
+        _statsLoading = true;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            var result = await RunAsync(ImportCommand.Of(ImportCommandKind.LoadStatistics));
+            if (result.Accepted) _stats = result.Statistics;
+        }
+        finally
+        {
+            _statsLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    // Kategorie-Auswahl für den Abruf (Liste kommt live von WordPress)
+    private List<WpCategoryEntry>? _categories;
+    private readonly HashSet<int> _selectedCategoryIds = new();
+    private string _categorySearch = "";
+    private bool _categoriesLoading;
+
+    private List<WpCategoryEntry> SelectedCategories => (_categories ?? new()).Where(c => _selectedCategoryIds.Contains(c.Id)).ToList();
+
+    private List<WpCategoryEntry> VisibleCategories => (_categories ?? new())
+        .Where(c => _categorySearch.Length == 0 || CategoryPath(c).Contains(_categorySearch, StringComparison.OrdinalIgnoreCase))
+        .OrderBy(CategoryPath, StringComparer.CurrentCultureIgnoreCase)
+        .ToList();
+
+    // "Reisen › Zypern" – Unterkategorien mit ihren Oberkategorien
+    private string CategoryPath(WpCategoryEntry category)
+    {
+        var names = new List<string> { category.Name };
+        var current = category;
+        for (int depth = 0; depth < 10 && current.Parent > 0; depth++)
+        {
+            current = _categories?.FirstOrDefault(c => c.Id == current.Parent);
+            if (current == null) break;
+            names.Insert(0, current.Name);
+        }
+        return string.Join(" › ", names);
+    }
+
+    private void ToggleCategory(int id, bool on)
+    {
+        if (on) _selectedCategoryIds.Add(id); else _selectedCategoryIds.Remove(id);
+    }
+
+    private async Task LoadCategoriesOnOpenAsync()
+    {
+        if (_categories == null && !_categoriesLoading && Import.IsAvailable)
+            await LoadCategoriesAsync();
+    }
+
+    private async Task LoadCategoriesAsync()
+    {
+        _categoriesLoading = true;
+        try
+        {
+            var result = await RunAsync(ImportCommand.Of(ImportCommandKind.LoadCategories));
+            if (result.Accepted)
+            {
+                _categories = result.Categories ?? new();
+                _selectedCategoryIds.IntersectWith(_categories.Select(c => c.Id));
+            }
+        }
+        finally
+        {
+            _categoriesLoading = false;
+        }
+    }
+    private string _answer = "";
+    private int _seenCatalogVersion = -1;
+    private bool _wasAvailable;
+    private string? _lastPrompt;
+    private string? _commandError;
+
+    // Einstellungen
+    private string _wpUrl = "", _zipPath = "", _wpExportKey = "";
+    private int? _maxPosts;
+    private string? _settingsMessage;
+
+    // Eingabefelder je Ghost-Instanz; der Schlüssel wird nie angezeigt
+    private class GhostForm { public string Name = "", Url = "", AdminKey = ""; public bool HasKey; }
+    private List<GhostForm> _ghostForms = new();
+
+    private ImportState S => Import.State;
+
+    // Während eines Ablaufs oder ohne Verbindung zum Import keine neuen Aktionen
+    private bool Locked => !Import.IsAvailable || S.IsBusy;
+
+    private List<PostRow> Visible => _rows
+        .Where(r => _filter == "all" || (_filter == "archived") == r.Archived)
+        .Where(r => _search.Length == 0 || r.Title.Contains(_search, StringComparison.OrdinalIgnoreCase) || r.WpId.ToString().Contains(_search))
+        .ToList();
+
+    private List<PostRow> SelectedActive => _rows.Where(r => _selected.Contains(r.WpId) && !r.Archived).ToList();
+    private List<PostRow> SelectedArchived => _rows.Where(r => _selected.Contains(r.WpId) && r.Archived).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!Settings.Enabled) return;
+        Import.Changed += OnImportChanged;
+        _wasAvailable = Import.IsAvailable;
+        LoadSettings();
+        await ReloadAsync();
+        // Statistik im Hintergrund holen – die Seite wartet nicht darauf
+        _ = LoadStatisticsAsync();
+    }
+
+    public void Dispose() => Import.Changed -= OnImportChanged;
+
+    // ---- Toter Link: Ersatz suchen ----
+    private LinkQuestionInfo? _link;
+    private List<LinkSuggestion> _suggestions = new();
+    private string _searchQuery = "", _previewUrl = "", _addressInput = "";
+    private bool _searching;
+    private string? _searchError;
+
+    private static bool IsWebAddress(string text) =>
+        Uri.TryCreate(text.Trim(), UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+    // Fragt der Import zu einem (anderen) toten Link, sofort passend dazu suchen
+    private void TrackLinkQuestion()
+    {
+        var current = S.Prompt != null ? S.Link : null;
+        if (current == _link) return;
+        _link = current;
+        _suggestions = new();
+        _previewUrl = _addressInput = "";
+        _searchError = null;
+        if (current == null) return;
+        _searchQuery = current.Text;
+        _ = SearchAsync(includeArchive: true);
+    }
+
+    private async Task SearchAsync(bool includeArchive = false)
+    {
+        var link = _link;
+        if (link == null) return;
+        _searching = true;
+        _searchError = null;
+        StateHasChanged();
+
+        var found = new List<LinkSuggestion>();
+        try
+        {
+            // Archivfassung der alten Adresse nur beim ersten Suchen holen und danach behalten
+            var archived = includeArchive ? await Search.FindArchivedAsync(link.Href) : _suggestions.FirstOrDefault(s => s.Source == "Archiv");
+            if (archived != null) found.Add(archived);
+            found.AddRange(await Search.SearchAsync(_searchQuery));
+        }
+        catch (Exception ex)
+        {
+            _searchError = $"Die automatische Suche geht gerade nicht: {ex.Message}. „Bei Google suchen“ öffnet die Suche in einem neuen Tab; die gefundene Adresse kannst du rechts eintragen und übernehmen.";
+        }
+
+        // Inzwischen kann schon der nächste Link an der Reihe sein
+        if (link == _link)
+        {
+            _suggestions = found;
+            _searching = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void Preview(string url)
+    {
+        url = url.Trim();
+        if (!IsWebAddress(url)) return;
+        _previewUrl = _addressInput = url;
+    }
+
+    // Übernehmen = im Import "bearbeiten" wählen und die neue Adresse eintragen
+    private async Task Adopt(string url)
+    {
+        url = url.Trim();
+        if (!IsWebAddress(url) || S.Prompt is not string prompt) return;
+        await RunAsync(prompt.Contains("Neue URL eingeben") ? ImportCommand.Answer(url) : ImportCommand.Answer("e", url));
+    }
+
+    private void OnImportChanged() => InvokeAsync(async () =>
+    {
+        TrackLinkQuestion();
+        // Agent (wieder) verbunden: Einstellungen und Liste frisch holen
+        bool becameAvailable = Import.IsAvailable && !_wasAvailable;
+        _wasAvailable = Import.IsAvailable;
+        if (becameAvailable) LoadSettings();
+        // Nach einem Ablauf haben sich Dateien geändert (abgerufen, archiviert ...)
+        if (becameAvailable || S.CatalogVersion != _seenCatalogVersion)
+            await ReloadAsync();
+        if (becameAvailable && _stats == null)
+            _ = LoadStatisticsAsync();
+        StateHasChanged();
+    });
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!Settings.Enabled) return;
+        await JS.InvokeVoidAsync("wp2ghost.scrollToEnd", "log");
+        // Bei einer neuen Rückfrage direkt ins Antwortfeld
+        if (S.Prompt != _lastPrompt)
+        {
+            _lastPrompt = S.Prompt;
+            if (_lastPrompt != null) await JS.InvokeVoidAsync("wp2ghost.focus", "answer");
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        if (!Import.IsAvailable) return;
+        int version = S.CatalogVersion;
+        var result = await Import.ExecuteAsync(ImportCommand.Of(ImportCommandKind.LoadRows));
+        if (!result.Accepted)
+        {
+            _commandError = result.Error;
+            return;
+        }
+        _seenCatalogVersion = version;
+        _rows = result.Rows ?? new();
+        _selected.IntersectWith(_rows.Select(r => r.WpId));
+
+        // Andere Ghost-Instanz oder neuer Abruf: Zuordnungen und Titel auf dem Regel-Reiter auffrischen
+        if (_tab == "rules")
+            await LoadRulesAsync(applyRules: false);
+    }
+
+    // ---- Abläufe ----
+    private async Task<ImportCommandResult> RunAsync(ImportCommand command)
+    {
+        var result = await Import.ExecuteAsync(command);
+        _commandError = result.Accepted ? null : result.Error;
+        return result;
+    }
+
+    private Task Send() => RunAsync(ImportCommand.ForPosts(ImportCommandKind.Send, SelectedActive.Select(r => r.WpId)));
+
+    // Andere Ghost-Instanz wählen: der Abgleich der Liste gilt dann nicht mehr
+    private async Task SwitchGhost(int index)
+    {
+        if (Locked) return;
+        await RunAsync(ImportCommand.SwitchGhost(index));
+        await ReloadAsync();
+    }
+
+    private async Task ResetProcessed()
+    {
+        _confirmReset = false;
+        await RunAsync(ImportCommand.Of(ImportCommandKind.ResetProcessed));
+    }
+
+    private async Task Reply(string value)
+    {
+        await RunAsync(ImportCommand.Answer(value));
+        _answer = "";
+    }
+
+    private async Task MoveAsync(string kind, List<PostRow> rows)
+    {
+        if (rows.Count == 0) return;
+        await RunAsync(ImportCommand.ForPosts(kind, rows.Select(r => r.WpId)));
+        await ReloadAsync();
+    }
+
+    // ---- Auswahl ----
+    private void Toggle(int wpId, bool on)
+    {
+        if (on) _selected.Add(wpId); else _selected.Remove(wpId);
+    }
+
+    private void SelectRange()
+    {
+        if (_fromId == null) return;
+        int from = _fromId.Value, to = _toId ?? from;
+        if (to < from) (from, to) = (to, from);
+        foreach (var row in Visible.Where(r => r.WpId >= from && r.WpId <= to)) _selected.Add(row.WpId);
+    }
+
+    private void SelectVisible()
+    {
+        foreach (var row in Visible) _selected.Add(row.WpId);
+    }
+
+    // ---- Importregeln, Link-Entscheidungen, Slug-Zuordnungen ----
+    private ImportRules? _rules;
+    private string _ignoredCategories = "";
+    private string? _rulesMessage;
+    private List<DecisionRow> _decisions = new();
+    private string _decisionSearch = "";
+    private List<SlugRow> _slugRows = new();
+    private string _newSlug = "";
+    private int? _newSlugWpId;
+
+    // Bearbeitbare Kopie einer gespeicherten Entscheidung
+    private class DecisionRow
+    {
+        public LinkDecision Original = new();
+        public string Decision = "keep";
+        public string NewUrl = "";
+        public string Key => $"{Original.LinkText}|{Original.LinkHref}";
+        public bool IsTextProblem => Original.LinkHref == "text:fragezeichen";
+        public bool IsDirty => Decision != Original.Decision || (Decision == "edit" && NewUrl != (Original.NewUrl ?? ""));
+    }
+
+    private class SlugRow
+    {
+        public string GhostSlug = "";
+        public int? WpId;
+        public int OriginalWpId;
+        public string? WpTitle;
+        public bool IsDirty => (WpId ?? 0) != OriginalWpId;
+    }
+
+    private List<DecisionRow> VisibleDecisions => _decisions
+        .Where(d => _decisionSearch.Length == 0
+                    || d.Original.LinkText.Contains(_decisionSearch, StringComparison.OrdinalIgnoreCase)
+                    || d.Original.LinkHref.Contains(_decisionSearch, StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    private async Task ShowRulesAsync()
+    {
+        _tab = "rules";
+        await LoadRulesAsync(applyRules: true);
+    }
+
+    private async Task LoadRulesAsync(bool applyRules)
+    {
+        if (!Import.IsAvailable) return;
+        var result = await Import.ExecuteAsync(ImportCommand.Of(ImportCommandKind.LoadRules));
+        if (!result.Accepted)
+        {
+            _commandError = result.Error;
+            return;
+        }
+        ApplyRulesResult(result, applyRules);
+    }
+
+    // Übernimmt den Stand vom Import; noch nicht gespeicherte Änderungen in anderen Zeilen bleiben erhalten
+    private void ApplyRulesResult(ImportCommandResult result, bool applyRules, string? savedKey = null)
+    {
+        if (result.Rules != null && (applyRules || _rules == null))
+        {
+            _rules = result.Rules;
+            _ignoredCategories = string.Join(", ", _rules.IgnoredCategories);
+        }
+
+        if (result.LinkDecisions != null)
+        {
+            var pending = _decisions.Where(d => d.IsDirty && d.Key != savedKey).ToDictionary(d => d.Key);
+            _decisions = result.LinkDecisions.Select(d =>
+            {
+                var row = new DecisionRow { Original = d, Decision = d.Decision, NewUrl = d.NewUrl ?? "" };
+                if (pending.TryGetValue(row.Key, out var edited)) { row.Decision = edited.Decision; row.NewUrl = edited.NewUrl; }
+                return row;
+            }).ToList();
+        }
+
+        if (result.SlugAssignments != null)
+        {
+            var pending = _slugRows.Where(s => s.IsDirty && s.GhostSlug != savedKey).ToDictionary(s => s.GhostSlug, StringComparer.OrdinalIgnoreCase);
+            _slugRows = result.SlugAssignments.Select(a => new SlugRow
+            {
+                GhostSlug = a.GhostSlug,
+                WpId = pending.TryGetValue(a.GhostSlug, out var edited) ? edited.WpId : a.WpId,
+                OriginalWpId = a.WpId,
+                WpTitle = a.WpTitle
+            }).ToList();
+        }
+    }
+
+    private async Task SaveRulesAsync()
+    {
+        if (_rules == null) return;
+        _rules.IgnoredCategories = _ignoredCategories.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        var result = await RunAsync(ImportCommand.SaveRules(_rules));
+        if (!result.Accepted) return;
+        ApplyRulesResult(result, applyRules: true);
+        _rulesMessage = $"Gespeichert um {DateTime.Now:HH:mm:ss}.";
+    }
+
+    private async Task SaveDecisionAsync(DecisionRow row)
+    {
+        var result = await RunAsync(ImportCommand.ForLinkDecision(ImportCommandKind.SaveLinkDecision, new LinkDecision
+        {
+            LinkText = row.Original.LinkText,
+            LinkHref = row.Original.LinkHref,
+            Decision = row.Decision,
+            NewUrl = row.Decision == "edit" ? row.NewUrl : null
+        }));
+        if (result.Accepted) ApplyRulesResult(result, applyRules: false, savedKey: row.Key);
+    }
+
+    private async Task DeleteDecisionAsync(DecisionRow row)
+    {
+        var result = await RunAsync(ImportCommand.ForLinkDecision(ImportCommandKind.DeleteLinkDecision, row.Original));
+        if (result.Accepted) ApplyRulesResult(result, applyRules: false, savedKey: row.Key);
+    }
+
+    private async Task<bool> SaveSlugAsync(string ghostSlug, int? wpId)
+    {
+        var result = await RunAsync(ImportCommand.ForSlugAssignment(ImportCommandKind.SaveSlugAssignment,
+            new SlugAssignmentInfo { GhostSlug = ghostSlug.Trim(), WpId = wpId ?? 0 }));
+        if (result.Accepted) ApplyRulesResult(result, applyRules: false, savedKey: ghostSlug.Trim());
+        return result.Accepted;
+    }
+
+    private async Task DeleteSlugAsync(string ghostSlug)
+    {
+        var result = await RunAsync(ImportCommand.ForSlugAssignment(ImportCommandKind.DeleteSlugAssignment, new SlugAssignmentInfo { GhostSlug = ghostSlug }));
+        if (result.Accepted) ApplyRulesResult(result, applyRules: false, savedKey: ghostSlug);
+    }
+
+    private async Task AddSlugAsync()
+    {
+        if (await SaveSlugAsync(_newSlug, _newSlugWpId))
+        {
+            _newSlug = "";
+            _newSlugWpId = null;
+        }
+    }
+
+    // ---- Einstellungen ----
+    private void ShowSettings()
+    {
+        _tab = "settings";
+        LoadSettings();
+    }
+
+    private void LoadSettings()
+    {
+        _wpUrl = S.WpBaseUrl;
+        _maxPosts = S.MaxPosts > 0 ? S.MaxPosts : null;
+        _zipPath = S.OutputZipPath;
+        _ghostForms = S.GhostTargets.Select(t => new GhostForm { Name = t.Name, Url = t.Url, HasKey = t.HasKey }).ToList();
+    }
+
+    private async Task SaveSettingsAsync()
+    {
+        var result = await RunAsync(ImportCommand.SaveSettings(new ImportSettingsUpdate
+        {
+            WpBaseUrl = _wpUrl,
+            WpExportKey = _wpExportKey,
+            MaxPosts = _maxPosts ?? -1,
+            OutputZipPath = _zipPath,
+            GhostTargets = _ghostForms.Select(f => new GhostTargetUpdate { Name = f.Name, Url = f.Url, AdminKey = f.AdminKey }).ToList()
+        }));
+        if (!result.Accepted) return;
+
+        // Der neue Zustand kommt (beim Agenten) gleich nach; die Felder zeigen bis dahin das Gespeicherte
+        foreach (var form in _ghostForms.Where(f => f.AdminKey.Length > 0)) form.HasKey = true;
+        foreach (var form in _ghostForms) form.AdminKey = "";
+        _wpExportKey = "";
+        await ReloadAsync();
+        _settingsMessage = $"Gespeichert um {DateTime.Now:HH:mm:ss}.";
+    }
+
+    // ---- Darstellung ----
+    private static string Short(string url) => url.Replace("https://", "").Replace("http://", "").TrimEnd('/');
+
+    // Original in WordPress: ?p=ID leitet WordPress auf den Permalink weiter (Beiträge und Seiten)
+    private string? WordPressUrl(int wpId) =>
+        Uri.TryCreate(S.WpBaseUrl.Trim(), UriKind.Absolute, out var wp) && wp.Scheme is "http" or "https" && wpId > 0
+            ? $"{wp.GetLeftPart(UriPartial.Path).TrimEnd('/')}/?p={wpId}"
+            : null;
+
+    private static string LineClass(string line)
+    {
+        if (line.StartsWith("▶") || line.StartsWith("■") || line.StartsWith("===")) return "log__head";
+        if (line.Contains("[Fehler]") || line.Contains("FEHLER") || line.Contains("ABBRUCH") || line.Contains("-Fehler]")) return "log__error";
+        if (line.Contains("[Warnung]")) return "log__warn";
+        return "";
+    }
+}

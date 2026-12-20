@@ -1,0 +1,523 @@
+@page "/themen-plan"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inject GhostConfigService ConfigService
+@inject GhostApiService GhostApi
+@inject TagPlanAiService PlanAi
+@inject TravelMapSettingsService MapSettings
+@inject IJSRuntime JS
+@inject ILogger<TagPlan> Logger
+
+<PageTitle>Themen-Plan</PageTitle>
+
+<HelpButton Title="Themen-Plan"><TagPlanHelp /></HelpButton>
+<h1>Themen-Plan</h1>
+<p class="text-muted">
+    Setzt eine vorbereitete Themen-Aufräumung um: zuerst die Umbenennungen (nur der Name ändert sich, Adressen bleiben),
+    dann die Themen je Beitrag in der geplanten Reihenfolge. Beiträge, die sich in Ghost seit dem Plan geändert haben,
+    bleiben unberührt. Nichts wird geändert, bevor du die Vorschau geprüft und bestätigt hast.
+</p>
+
+@if (_instances.Count == 0)
+{
+    <div class="alert alert-warning">
+        Keine Ghost-Instanzen konfiguriert. Bitte zuerst unter <a href="settings">Einstellungen</a> eine Instanz anlegen.
+    </div>
+}
+else
+{
+    <div class="card mb-4">
+        <div class="card-body">
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <label class="form-label">Ghost-Instanz</label>
+                    <select class="form-select" @bind="_selectedInstanceId" @bind:after="ResetPlan" disabled="@_running">
+                        @foreach (var instance in _instances)
+                        {
+                            <option value="@instance.Id">@instance.Name (@instance.Url)</option>
+                        }
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Umbenennungen <span class="text-muted small">(themen-umbenennen.csv, optional)</span></label>
+                    <InputFile class="form-control" accept=".csv,text/csv" OnChange="e => ReadFile(e, true)" disabled="@_running" />
+                    @if (_renameFileName != null) { <div class="small text-muted mt-1">@_renameFileName</div> }
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Themen je Beitrag <span class="text-muted small">(themen-aenderungen.csv)</span></label>
+                    <InputFile class="form-control" accept=".csv,text/csv" OnChange="e => ReadFile(e, false)" disabled="@_running" />
+                    @if (_postsFileName != null) { <div class="small text-muted mt-1">@_postsFileName</div> }
+                </div>
+            </div>
+            <button class="btn btn-primary mt-3" @onclick="BuildPreview" disabled="@(_running || _loading || _postsCsv == null || SelectedInstance == null)">
+                @if (_loading)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                    <span>Lade Stand aus Ghost …</span>
+                }
+                else
+                {
+                    <span>Vorschau erstellen</span>
+                }
+            </button>
+        </div>
+    </div>
+
+    <div class="card mb-4">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <strong>Plan mit KI erstellen</strong>
+            <span class="small text-muted">KI: @MapSettings.Load().Provider (ReiseMap → KI &amp; Karte)</span>
+        </div>
+        <div class="card-body">
+            <p class="small text-muted mb-2">
+                Die KI bekommt alle Themen und Beiträge der gewählten Instanz und schlägt Umbenennungen und die Themen je Beitrag vor.
+                In Ghost ändert sich dabei nichts – das Ergebnis erscheint unten als Vorschau.
+            </p>
+            <label class="form-label" for="ai-wishes">Zusatzwünsche <span class="text-muted small">(optional, haben Vorrang vor den Regeln)</span></label>
+            <textarea id="ai-wishes" class="form-control" rows="3" @bind="_aiWishes" @bind:event="oninput" disabled="@(_running || _aiBusy)"
+                      placeholder="z. B. „Eriba Touring als eigenes Thema behalten“, „Fotokerle nicht anfassen“, „Die Asien-Reise heißt Asien 2026“"></textarea>
+            <div class="d-flex gap-2 flex-wrap mt-2">
+                <button class="btn btn-primary" @onclick="CreateAiPlan" disabled="@(_running || _aiBusy || _loading || SelectedInstance == null)">
+                    @if (_aiBusy)
+                    {
+                        <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                        <span>@_aiStep</span>
+                    }
+                    else
+                    {
+                        <span>Plan mit KI erstellen</span>
+                    }
+                </button>
+                @if (_aiBusy)
+                {
+                    <button class="btn btn-outline-danger" @onclick="() => _aiCts?.Cancel()">Abbrechen</button>
+                }
+                <button class="btn btn-outline-secondary" @onclick="DownloadExternalPrompt" disabled="@(_running || _aiBusy || SelectedInstance == null)"
+                        title="Regeln, Antwortformat und Daten des Blogs als Textdatei – zum Einfügen in eine andere KI">
+                    <span class="bi bi-download" aria-hidden="true"></span> Prompt für externe KI
+                </button>
+            </div>
+
+            @if (_aiResult is { } ai)
+            {
+                <hr />
+                @if (ai.Summary.Length > 0)
+                {
+                    <p class="mb-2"><strong>Zusammenfassung der KI:</strong> @ai.Summary</p>
+                }
+                @if (ai.Renames.Count > 0)
+                {
+                    <div class="small mb-2">
+                        <strong>Umbenennungen:</strong>
+                        <ul class="mb-0">
+                            @foreach (var rename in ai.Renames)
+                            {
+                                <li>@rename.OldName → <strong>@rename.NewName</strong>@if (rename.Reason.Length > 0) { <span class="text-muted"> – @rename.Reason</span> }</li>
+                            }
+                        </ul>
+                    </div>
+                }
+                @if (ai.Warnings.Count > 0)
+                {
+                    <div class="alert alert-warning small py-2 mb-2">
+                        <strong>Hinweise:</strong>
+                        <ul class="mb-0">
+                            @foreach (var warning in ai.Warnings) { <li>@warning</li> }
+                        </ul>
+                    </div>
+                }
+                <div class="d-flex gap-2 flex-wrap align-items-center">
+                    <span class="small text-muted">@ai.Renames.Count Umbenennungen, @ai.PostCount Beiträge mit neuen Themen.</span>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick='() => Download("themen-umbenennen.csv", ai.RenameCsv, "text/csv")'>themen-umbenennen.csv</button>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick='() => Download("themen-aenderungen.csv", ai.PostsCsv, "text/csv")'>themen-aenderungen.csv</button>
+                </div>
+            }
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_errorMessage))
+    {
+        <div class="alert alert-danger">@_errorMessage</div>
+    }
+
+    @if (_plan != null)
+    {
+        var readyRenames = _plan.Renames.Count(r => r.Ready && !r.Done);
+        var readyPosts = _plan.Posts.Count(p => p.Ready && !p.Done);
+        var skipped = _plan.Posts.Count(p => !p.Ready && !p.AlreadyDone);
+
+        <div class="d-flex flex-wrap gap-2 mb-3">
+            <span class="badge bg-primary fs-6">@readyRenames Umbenennungen bereit</span>
+            <span class="badge bg-primary fs-6">@readyPosts Beiträge bereit</span>
+            <span class="badge bg-secondary fs-6">@_plan.Posts.Count(p => p.AlreadyDone || p.Done) bereits wie geplant</span>
+            @if (skipped > 0) { <span class="badge bg-warning text-dark fs-6">@skipped übersprungen</span> }
+        </div>
+
+        @if (_plan.Renames.Count > 0)
+        {
+            <h2 class="h5">Umbenennungen</h2>
+            <table class="table table-sm align-middle mb-4">
+                <thead><tr><th>Bisher</th><th>Neu</th><th>Status</th></tr></thead>
+                <tbody>
+                    @foreach (var rename in _plan.Renames)
+                    {
+                        <tr>
+                            <td>@rename.OldName</td>
+                            <td>@rename.NewName</td>
+                            <td>@Status(rename.Done, rename.Ready, rename.Note)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+
+        <h2 class="h5">Themen je Beitrag</h2>
+        <div class="form-check mb-2">
+            <input class="form-check-input" type="checkbox" id="showDone" @bind="_showDone" />
+            <label class="form-check-label" for="showDone">Auch Beiträge zeigen, die schon wie geplant sind</label>
+        </div>
+        <div class="table-responsive mb-4" style="max-height: 60vh; overflow: auto;">
+            <table class="table table-sm align-middle">
+                <thead class="sticky-top bg-body"><tr><th>Beitrag</th><th>Bisher</th><th>Neu (erstes = Hauptthema)</th><th>Status</th></tr></thead>
+                <tbody>
+                    @foreach (var post in _plan.Posts.Where(p => _showDone || !(p.AlreadyDone || p.Done)))
+                    {
+                        <tr class="@(post.Ready || post.AlreadyDone || post.Done ? "" : "table-warning")">
+                            <td class="small" title="@post.Slug">@post.Title</td>
+                            <td class="small text-muted">@string.Join(" · ", post.Before)</td>
+                            <td class="small">
+                                @for (int i = 0; i < post.After.Count; i++)
+                                {
+                                    if (i > 0) { <span> · </span> }
+                                    if (i == 0) { <strong>@post.After[i]</strong> } else { <span>@post.After[i]</span> }
+                                }
+                            </td>
+                            <td class="small">@Status(post.Done || post.AlreadyDone, post.Ready, post.Note)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        @if (readyRenames + readyPosts > 0)
+        {
+            <div class="card border-primary mb-4">
+                <div class="card-body">
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="checkbox" id="confirmApply" @bind="_confirmApply" disabled="@_running" />
+                        <label class="form-check-label" for="confirmApply">
+                            Ich habe die Vorschau geprüft: @readyRenames Themen umbenennen und bei @readyPosts Beiträgen die Themen ersetzen in <strong>@SelectedInstance?.Name</strong>.
+                        </label>
+                    </div>
+                    <button class="btn btn-primary" @onclick="Apply" disabled="@(!_confirmApply || _running)">
+                        @if (_running)
+                        {
+                            <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                            <span>Wird umgesetzt … @_progress</span>
+                        }
+                        else
+                        {
+                            <span>Jetzt in Ghost umsetzen</span>
+                        }
+                    </button>
+                </div>
+            </div>
+        }
+
+        @if (_plan.EmptyAfter.Count > 0)
+        {
+            <div class="card border-danger mb-4">
+                <div class="card-body">
+                    <h2 class="h5">Leere Themen löschen</h2>
+                    <p class="small text-muted mb-2">
+                        Diese Themen sind nach dem Plan keinem Beitrag mehr zugeordnet. Löschen ist endgültig; die Adresse /tag/…/ führt danach ins Leere.
+                        Erst nach dem Umsetzen oben löschen – vorher hängen sie noch an Beiträgen.
+                    </p>
+                    @foreach (var tag in _plan.EmptyAfter)
+                    {
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="del-@tag.Id" checked="@_deleteIds.Contains(tag.Id)"
+                                   @onchange="e => ToggleDelete(tag.Id, (bool)e.Value!)" disabled="@(_running || _deletedIds.Contains(tag.Id))" />
+                            <label class="form-check-label" for="del-@tag.Id">
+                                @tag.Name <span class="text-muted small">(/tag/@tag.Slug/)</span>
+                                @if (_deletedIds.Contains(tag.Id)) { <span class="badge bg-success ms-1">gelöscht</span> }
+                            </label>
+                        </div>
+                    }
+                    <div class="form-check mt-3">
+                        <input class="form-check-input" type="checkbox" id="confirmDelete" @bind="_confirmDelete" disabled="@(_running || !_applied)" />
+                        <label class="form-check-label" for="confirmDelete">Ich möchte die ausgewählten @_deleteIds.Count(id => !_deletedIds.Contains(id)) Themen endgültig löschen.</label>
+                    </div>
+                    @if (!_applied) { <div class="small text-muted">Wird nach dem Umsetzen freigeschaltet.</div> }
+                    <button class="btn btn-outline-danger mt-2" @onclick="DeleteTags" disabled="@(!_confirmDelete || _running || !_applied)">Ausgewählte Themen löschen</button>
+                </div>
+            </div>
+        }
+    }
+
+    @if (_log.Count > 0)
+    {
+        <h2 class="h5">Protokoll</h2>
+        <pre class="bg-body-tertiary border rounded p-2 small" style="max-height: 40vh; overflow: auto;">@string.Join("\n", _log)</pre>
+    }
+}
+
+@code {
+    private const long MaxFileSize = 5 * 1024 * 1024;
+
+    private List<GhostInstance> _instances = new();
+    private string _selectedInstanceId = "";
+    private string? _renameCsv, _postsCsv, _renameFileName, _postsFileName;
+    private TagPlanResult? _plan;
+    private bool _loading, _running, _applied, _showDone, _confirmApply, _confirmDelete;
+    private string? _errorMessage;
+    private string _progress = "";
+    private readonly List<string> _log = new();
+    private readonly HashSet<string> _deleteIds = new();
+    private readonly HashSet<string> _deletedIds = new();
+
+    private string _aiWishes = "", _aiStep = "";
+    private bool _aiBusy;
+    private TagPlanAiResult? _aiResult;
+    private CancellationTokenSource? _aiCts;
+
+    private GhostInstance? SelectedInstance => _instances.FirstOrDefault(i => i.Id == _selectedInstanceId);
+
+    protected override void OnInitialized()
+    {
+        _instances = ConfigService.Load().Instances;
+        _selectedInstanceId = _instances.FirstOrDefault()?.Id ?? "";
+    }
+
+    private async Task CreateAiPlan()
+    {
+        var instance = SelectedInstance;
+        if (instance == null) return;
+        _aiBusy = true;
+        _errorMessage = null;
+        _aiResult = null;
+        _aiCts = new CancellationTokenSource();
+        try
+        {
+            _aiStep = "Lade Themen und Beiträge …";
+            StateHasChanged();
+            var tags = await GhostApi.GetTagsAsync(instance);
+            var posts = await GhostApi.GetPostTagsAsync(instance);
+
+            _aiStep = $"KI plant ({posts.Count} Beiträge) – das dauert eine Weile …";
+            StateHasChanged();
+            var result = await PlanAi.CreatePlanAsync(tags, posts, _aiWishes, _aiCts.Token);
+            _aiResult = result;
+            AddLog($"KI-Plan ({MapSettings.Load().Provider}) für {instance.Name}: {result.Renames.Count} Umbenennungen, {result.PostCount} Beiträge, {result.Warnings.Count} Hinweise.");
+
+            // Dieselben Listen wie beim Hochladen – danach gleich die Vorschau gegen den aktuellen Stand
+            _renameCsv = result.RenameCsv;
+            _postsCsv = result.PostsCsv;
+            _renameFileName = _postsFileName = $"KI-Plan vom {DateTime.Now:dd.MM.yyyy HH:mm}";
+        }
+        catch (OperationCanceledException)
+        {
+            AddLog("KI-Plan abgebrochen.");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Themen-Plan per KI fehlgeschlagen");
+            _errorMessage = $"KI-Plan fehlgeschlagen: {ex.Message}";
+        }
+        finally
+        {
+            _aiBusy = false;
+            _aiCts.Dispose();
+            _aiCts = null;
+        }
+        if (_aiResult != null) await BuildPreview();
+    }
+
+    private async Task DownloadExternalPrompt()
+    {
+        var instance = SelectedInstance;
+        if (instance == null) return;
+        _errorMessage = null;
+        try
+        {
+            var tags = await GhostApi.GetTagsAsync(instance);
+            var posts = await GhostApi.GetPostTagsAsync(instance);
+            await Download($"themen-plan-prompt-{instance.Name}.txt", TagPlanAiService.BuildExternalPrompt(tags, posts, _aiWishes), "text/plain");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Prompt für externe KI fehlgeschlagen");
+            _errorMessage = $"Prompt konnte nicht erstellt werden: {ex.Message}";
+        }
+    }
+
+    private async Task Download(string fileName, string text, string contentType) =>
+        await JS.InvokeVoidAsync("downloadFileFromBase64", fileName, Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text)), contentType + ";charset=utf-8");
+
+    private void ResetPlan()
+    {
+        _plan = null;
+        _applied = _confirmApply = _confirmDelete = false;
+        _deleteIds.Clear();
+        _deletedIds.Clear();
+    }
+
+    private async Task ReadFile(InputFileChangeEventArgs e, bool rename)
+    {
+        _errorMessage = null;
+        try
+        {
+            using var reader = new StreamReader(e.File.OpenReadStream(MaxFileSize));
+            var text = await reader.ReadToEndAsync();
+            if (rename) { _renameCsv = text; _renameFileName = e.File.Name; }
+            else { _postsCsv = text; _postsFileName = e.File.Name; }
+            ResetPlan();
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Datei konnte nicht gelesen werden: {ex.Message}";
+        }
+    }
+
+    private async Task BuildPreview()
+    {
+        var instance = SelectedInstance;
+        if (instance == null || _postsCsv == null) return;
+        _loading = true;
+        _errorMessage = null;
+        ResetPlan();
+        StateHasChanged();
+        try
+        {
+            var tags = await GhostApi.GetTagsAsync(instance);
+            var posts = await GhostApi.GetPostTagsAsync(instance);
+            _plan = TagPlanBuilder.Build(_renameCsv, _postsCsv, tags, posts);
+            foreach (var tag in _plan.EmptyAfter) _deleteIds.Add(tag.Id);
+            AddLog($"Vorschau: {tags.Count} Themen und {posts.Count} Beiträge aus {instance.Name} geladen.");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Erstellen der Themen-Vorschau");
+            _errorMessage = $"Vorschau fehlgeschlagen: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task Apply()
+    {
+        var instance = SelectedInstance;
+        if (instance == null || _plan == null || !_confirmApply) return;
+        _running = true;
+        _errorMessage = null;
+        int ok = 0, failed = 0;
+        try
+        {
+            // Erst umbenennen: danach zeigen die Beitragsthemen auf die umbenannten Themen (gleiche Id)
+            foreach (var rename in _plan.Renames.Where(r => r.Ready && !r.Done))
+            {
+                _progress = $"Umbenennen: {rename.OldName}";
+                StateHasChanged();
+                try
+                {
+                    await GhostApi.RenameTagAsync(instance, rename.TagId!, rename.NewName);
+                    rename.Done = true;
+                    AddLog($"Umbenannt: {rename.OldName} → {rename.NewName}");
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    rename.Note = ex.Message;
+                    AddLog($"FEHLER Umbenennen {rename.OldName}: {ex.Message}");
+                }
+            }
+
+            var todo = _plan.Posts.Where(p => p.Ready && !p.Done).ToList();
+            for (int i = 0; i < todo.Count; i++)
+            {
+                var post = todo[i];
+                _progress = $"{i + 1}/{todo.Count}";
+                StateHasChanged();
+                try
+                {
+                    await GhostApi.SetPostTagsAsync(instance, post.PostId!, post.UpdatedAt, post.Resolved);
+                    post.Done = true;
+                    ok++;
+                    AddLog($"Themen gesetzt: {post.Title} → {string.Join(" · ", post.After)}");
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    post.Note = ex.Message;
+                    AddLog($"FEHLER {post.Title}: {ex.Message}");
+                }
+                await Task.Delay(150);   // Ghost nicht mit Anfragen überfluten
+            }
+            _applied = true;
+            AddLog($"Fertig: {ok} Beiträge geändert, {failed} Fehler.");
+        }
+        finally
+        {
+            _running = false;
+            _confirmApply = false;
+            _progress = "";
+        }
+    }
+
+    private void ToggleDelete(string id, bool on)
+    {
+        if (on) _deleteIds.Add(id); else _deleteIds.Remove(id);
+    }
+
+    private async Task DeleteTags()
+    {
+        var instance = SelectedInstance;
+        if (instance == null || _plan == null || !_confirmDelete) return;
+        _running = true;
+        try
+        {
+            // Sicherheitsprüfung mit dem aktuellen Stand: nur Themen löschen, die wirklich an keinem Beitrag mehr hängen
+            var used = (await GhostApi.GetPostTagsAsync(instance)).SelectMany(p => p.Tags).Select(t => t.Id).ToHashSet();
+            foreach (var tag in _plan.EmptyAfter.Where(t => _deleteIds.Contains(t.Id) && !_deletedIds.Contains(t.Id)))
+            {
+                if (used.Contains(tag.Id))
+                {
+                    AddLog($"Nicht gelöscht: {tag.Name} hängt noch an Beiträgen.");
+                    continue;
+                }
+                try
+                {
+                    await GhostApi.DeleteTagAsync(instance, tag.Id);
+                    _deletedIds.Add(tag.Id);
+                    AddLog($"Gelöscht: {tag.Name}");
+                }
+                catch (Exception ex)
+                {
+                    AddLog($"FEHLER Löschen {tag.Name}: {ex.Message}");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Löschen leerer Themen");
+            _errorMessage = $"Löschen fehlgeschlagen: {ex.Message}";
+        }
+        finally
+        {
+            _running = false;
+            _confirmDelete = false;
+        }
+    }
+
+    private void AddLog(string line) => _log.Add($"{DateTime.Now:HH:mm:ss}  {line}");
+
+    private static RenderFragment Status(bool done, bool ready, string note) => __builder =>
+    {
+        if (done) { <span class="badge bg-success">erledigt</span> }
+        else if (ready) { <span class="badge bg-primary">bereit</span> }
+        else { <span class="badge bg-warning text-dark">übersprungen</span> }
+        if (note.Length > 0) { <span class="ms-1 text-muted">@note</span> }
+    };
+}

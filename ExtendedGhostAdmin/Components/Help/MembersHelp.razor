@@ -1,0 +1,38 @@
+<h3>Wozu?</h3>
+<p>
+    Mitglieder suchen, anlegen und ihnen ein oder mehrere Tiers geben, zum Beispiel das Familien-Tier für den geschützten
+    Bereich. Tiers vergibt die App immer <strong>gratis</strong> (in Ghost „Complimentary“). Dafür braucht es kein Stripe.
+</p>
+
+<h3>Kein Passwort in Ghost</h3>
+<p>
+    Ghost-Mitglieder haben kein Passwort. Sie melden sich an, indem sie im Anmeldefenster ihre E-Mail-Adresse eingeben
+    und den Link oder Code aus der E-Mail verwenden. Ein Passwort lässt sich daher auch über die API nicht vergeben.
+</p>
+<ul>
+    <li><strong>Beim Anlegen:</strong> „Anmelde-E-Mail schicken“ schickt dem neuen Mitglied gleich eine E-Mail von Ghost mit Anmeldelink.</li>
+    <li>
+        <strong>Anmeldelink erzeugen</strong> (unter „Bearbeiten“): ein Link, mit dem man sofort als dieses Mitglied
+        angemeldet ist, etwa für Familienmitglieder, die mit E-Mails nicht zurechtkommen. Gib ihn nur der Person selbst,
+        denn wer ihn hat, ist als dieses Mitglied angemeldet.
+    </li>
+    <li>Einmal angemeldet, bleibt man im selben Browser lange angemeldet.</li>
+</ul>
+
+<h3>Tiers zuordnen</h3>
+<ul>
+    <li><strong>Einzeln:</strong> „Bearbeiten“ und die Häkchen bei den Tiers setzen oder entfernen, danach „In Ghost speichern“.</li>
+    <li>
+        <strong>Mehrere auf einmal:</strong> Mitglieder in der Liste anhaken (auch über mehrere Seiten). Oben erscheint
+        eine Leiste: Tiers wählen und „Zuordnen“ klicken. Dabei werden Tiers nur hinzugefügt, nie entfernt.
+    </li>
+    <li>Das kostenlose Tier hat jedes Mitglied. Es steht deshalb nicht zur Auswahl.</li>
+    <li>Tiers mit bezahltem Stripe-Abo sind gesperrt. Die änderst du im Ghost-Admin bzw. in Stripe.</li>
+    <li>Ein Mitglied mit gratis vergebenem Tier hat den Status „Tier gratis“.</li>
+</ul>
+
+<h3>Labels und Notiz</h3>
+<p>
+    Labels sind Stichwörter zum Sortieren, zum Beispiel „Familie“. Die Notiz sieht nur der Admin. Neue Labels legt Ghost
+    beim Speichern selbst an.
+</p>

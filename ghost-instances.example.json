@@ -1,0 +1,12 @@
+{
+  "instances": [
+    {
+      "id": "beispiel",
+      "name": "Mein Blog",
+      "url": "https://dein-blog.example",
+      "adminApiKey": "DEINE_ID:DEIN_SECRET",
+      "contentApiKey": "",
+      "imageFolderPath": "C:\\Ghost\\content\\images"
+    }
+  ]
+}

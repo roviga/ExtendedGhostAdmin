@@ -1,0 +1,392 @@
+@page "/tiers"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@using System.Globalization
+@inject GhostConfigService ConfigService
+@inject GhostApiService GhostApi
+@inject ILogger<Tiers> Logger
+
+<PageTitle>Ghost Tiers</PageTitle>
+
+<HelpButton Title="Tiers"><TiersHelp /></HelpButton>
+<h1>Tiers</h1>
+
+@if (_instances.Count == 0)
+{
+    <div class="alert alert-warning">
+        Keine Ghost-Instanzen konfiguriert. Bitte zuerst unter <a href="settings">Einstellungen</a> eine Instanz anlegen.
+    </div>
+}
+else
+{
+    <div class="row mb-3">
+        <div class="col-md-3">
+            <label class="form-label">Ghost-Instanz</label>
+            <select class="form-select" @bind="_selectedInstanceId" @bind:after="LoadTiers">
+                @foreach (var instance in _instances)
+                {
+                    <option value="@instance.Id">@instance.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-3 d-flex align-items-end">
+            <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="showArchived" @bind="_showArchived" />
+                <label class="form-check-label" for="showArchived">Archivierte anzeigen</label>
+            </div>
+        </div>
+        <div class="col-md-6 d-flex align-items-end justify-content-md-end gap-2">
+            <button class="btn btn-outline-primary" @onclick="LoadTiers" disabled="@_isLoading">
+                @if (_isLoading)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                    <span>Lade...</span>
+                }
+                else
+                {
+                    <span>Tiers laden</span>
+                }
+            </button>
+            <button class="btn btn-primary" @onclick="ShowNewDialog" disabled="@(SelectedInstance == null)">
+                <span class="bi bi-plus-lg" aria-hidden="true"></span> Neues Tier
+            </button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_errorMessage))
+    {
+        <div class="alert alert-danger">@_errorMessage</div>
+    }
+
+    @if (!string.IsNullOrEmpty(_successMessage))
+    {
+        <div class="alert alert-success">@_successMessage</div>
+    }
+
+    <div class="alert alert-info small">
+        Tiers lassen sich in Ghost nicht löschen, nur archivieren. Ohne Stripe-Anbindung zeigt Ghost bezahlte Tiers
+        nicht im Anmeldefenster (Portal); im Ghost-Admin lassen sie sich Beiträgen zuordnen.
+    </div>
+
+    @if (VisibleTiers.Count > 0)
+    {
+        <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-4">
+            @foreach (var tier in VisibleTiers)
+            {
+                <div class="col">
+                    <div class="card h-100 @(tier.Active ? "" : "opacity-75")">
+                        <div class="card-body d-flex flex-column">
+                            <h5 class="card-title">
+                                @tier.Name
+                                @if (tier.IsFree) { <span class="badge bg-secondary ms-1">kostenlos</span> }
+                                @if (!tier.Active) { <span class="badge bg-warning text-dark ms-1">archiviert</span> }
+                                @if (tier.Visibility == "public") { <span class="badge bg-light text-dark border ms-1">im Portal</span> }
+                            </h5>
+                            @if (!tier.IsFree)
+                            {
+                                <p class="mb-2">
+                                    <strong>@Price(tier.MonthlyPrice, tier.Currency)</strong> <span class="text-muted small">/ Monat</span><br />
+                                    <strong>@Price(tier.YearlyPrice, tier.Currency)</strong> <span class="text-muted small">/ Jahr</span>
+                                </p>
+                            }
+                            <p class="card-text small">
+                                @if (string.IsNullOrEmpty(tier.Description))
+                                {
+                                    <span class="text-muted fst-italic">Keine Beschreibung</span>
+                                }
+                                else
+                                {
+                                    @tier.Description
+                                }
+                            </p>
+                            @if (tier.Benefits.Count > 0)
+                            {
+                                <ul class="small ps-3 mb-3">
+                                    @foreach (var benefit in tier.Benefits) { <li>@benefit</li> }
+                                </ul>
+                            }
+                            <div class="mt-auto">
+                                <button class="btn btn-sm btn-outline-primary" @onclick="() => ShowEditDialog(tier)" disabled="@_isSaving">Bearbeiten</button>
+                                @if (!tier.IsFree)
+                                {
+                                    <button class="btn btn-sm @(tier.Active ? "btn-outline-warning" : "btn-outline-success") ms-1"
+                                            @onclick="() => SetActive(tier, !tier.Active)" disabled="@_isSaving">
+                                        @(tier.Active ? "Archivieren" : "Reaktivieren")
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+    else if (!_isLoading && _hasLoaded)
+    {
+        <div class="alert alert-info">Keine Tiers gefunden.</div>
+    }
+}
+
+@if (_editing != null)
+{
+    <div class="modal show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.5);">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">@(_editing.Id == "" ? "Neues Tier" : $"Tier bearbeiten: {_editing.Name}")</h5>
+                    <button type="button" class="btn-close" @onclick="CloseDialog"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label">Name</label>
+                        <input type="text" class="form-control" @bind="_editName" maxlength="191" />
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Beschreibung <span class="text-muted small">(optional)</span></label>
+                        <input type="text" class="form-control" @bind="_editDescription" maxlength="191" />
+                    </div>
+                    @if (!_editing.IsFree)
+                    {
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-4">
+                                <label class="form-label">Preis monatlich</label>
+                                <input type="number" class="form-control" step="0.01" min="0" @bind="_editMonthly" />
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Preis jährlich</label>
+                                <input type="number" class="form-control" step="0.01" min="0" @bind="_editYearly" />
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Währung</label>
+                                <select class="form-select" @bind="_editCurrency">
+                                    @foreach (var currency in Currencies) { <option value="@currency">@currency</option> }
+                                </select>
+                            </div>
+                        </div>
+                    }
+                    <div class="mb-3">
+                        <label class="form-label">Vorteile <span class="text-muted small">(einer pro Zeile)</span></label>
+                        <textarea class="form-control" rows="4" @bind="_editBenefits"></textarea>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Willkommensseite <span class="text-muted small">(optional: Adresse für neue Mitglieder dieses Tiers)</span></label>
+                        <input type="url" class="form-control" @bind="_editWelcomePageUrl" placeholder="https://…" />
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="tierPublic" @bind="_editPublic" />
+                        <label class="form-check-label" for="tierPublic">Im Portal anzeigen <span class="text-muted small">(wirkt erst mit Stripe-Anbindung)</span></label>
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(_editError))
+                    {
+                        <div class="alert alert-danger mt-3 mb-0">@_editError</div>
+                    }
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseDialog">Abbrechen</button>
+                    <button type="button" class="btn btn-primary" @onclick="SaveTier" disabled="@_isSaving">
+                        @if (_isSaving)
+                        {
+                            <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                            <span>Speichere...</span>
+                        }
+                        else
+                        {
+                            <span>In Ghost speichern</span>
+                        }
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private static readonly string[] Currencies = { "EUR", "USD", "CHF", "GBP" };
+
+    private List<GhostInstance> _instances = new();
+    private string _selectedInstanceId = "";
+    private List<GhostTier> _tiers = new();
+    private bool _showArchived;
+    private bool _isLoading;
+    private bool _hasLoaded;
+    private string? _errorMessage;
+    private string? _successMessage;
+
+    private GhostTier? _editing;
+    private string _editName = "";
+    private string? _editDescription;
+    private decimal? _editMonthly;
+    private decimal? _editYearly;
+    private string _editCurrency = "EUR";
+    private string _editBenefits = "";
+    private string? _editWelcomePageUrl;
+    private bool _editPublic = true;
+    private string? _editError;
+    private bool _isSaving;
+
+    private GhostInstance? SelectedInstance => _instances.FirstOrDefault(i => i.Id == _selectedInstanceId);
+
+    // Aktive zuerst, darin nach Monatspreis
+    private List<GhostTier> VisibleTiers => _tiers
+        .Where(t => _showArchived || t.Active)
+        .OrderByDescending(t => t.Active).ThenBy(t => t.MonthlyPrice ?? 0)
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _instances = ConfigService.Load().Instances;
+        _selectedInstanceId = _instances.FirstOrDefault()?.Id ?? "";
+        if (SelectedInstance != null)
+            await LoadTiers();
+    }
+
+    private async Task LoadTiers()
+    {
+        var instance = SelectedInstance;
+        if (instance == null)
+            return;
+
+        _isLoading = true;
+        _errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            _tiers = await GhostApi.GetTiersAsync(instance);
+            _hasLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Laden der Tiers");
+            _errorMessage = $"Fehler beim Laden der Tiers: {ex.Message}";
+            _tiers = new();
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+    }
+
+    private void ShowNewDialog()
+    {
+        // Neue Tiers übernehmen die Währung der vorhandenen
+        var currency = _tiers.FirstOrDefault(t => t.Currency != null)?.Currency ?? "EUR";
+        OpenDialog(new GhostTier { Currency = currency });
+    }
+
+    private void ShowEditDialog(GhostTier tier) => OpenDialog(tier);
+
+    private void OpenDialog(GhostTier tier)
+    {
+        _editing = tier;
+        _editName = tier.Name;
+        _editDescription = tier.Description;
+        _editMonthly = tier.MonthlyPrice / 100m;
+        _editYearly = tier.YearlyPrice / 100m;
+        _editCurrency = tier.Currency ?? "EUR";
+        _editBenefits = string.Join("\n", tier.Benefits);
+        _editWelcomePageUrl = tier.WelcomePageUrl;
+        _editPublic = tier.Visibility != "none";
+        _editError = null;
+        _successMessage = null;
+    }
+
+    private void CloseDialog()
+    {
+        _editing = null;
+        _editError = null;
+    }
+
+    private async Task SaveTier()
+    {
+        if (_editing == null)
+            return;
+
+        if (string.IsNullOrWhiteSpace(_editName))
+        {
+            _editError = "Der Name darf nicht leer sein.";
+            return;
+        }
+        if (!_editing.IsFree && (_editMonthly == null || _editYearly == null))
+        {
+            _editError = "Bitte Monats- und Jahrespreis angeben.";
+            return;
+        }
+
+        var tier = new GhostTier
+        {
+            Id = _editing.Id,
+            Name = _editName.Trim(),
+            Type = _editing.Id == "" ? "paid" : _editing.Type,
+            Active = _editing.Active,
+            Description = _editDescription,
+            WelcomePageUrl = _editWelcomePageUrl,
+            Visibility = _editPublic ? "public" : "none",
+            Benefits = _editBenefits.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
+        };
+        if (!tier.IsFree)
+        {
+            tier.Currency = _editCurrency;
+            tier.MonthlyPrice = ToCents(_editMonthly!.Value);
+            tier.YearlyPrice = ToCents(_editYearly!.Value);
+        }
+
+        var isNew = _editing.Id == "";
+        if (await Save(tier, saved => $"Tier \"{saved.Name}\" {(isNew ? "angelegt" : "gespeichert")}.", error => _editError = error))
+            CloseDialog();
+    }
+
+    // Archivieren und Reaktivieren senden das ganze Tier, damit Ghost nichts anderes verändert
+    private async Task SetActive(GhostTier tier, bool active)
+    {
+        _successMessage = null;
+        var copy = new GhostTier
+        {
+            Id = tier.Id,
+            Name = tier.Name,
+            Type = tier.Type,
+            Active = active,
+            Description = tier.Description,
+            WelcomePageUrl = tier.WelcomePageUrl,
+            Visibility = tier.Visibility,
+            Benefits = tier.Benefits,
+            Currency = tier.Currency,
+            MonthlyPrice = tier.MonthlyPrice,
+            YearlyPrice = tier.YearlyPrice
+        };
+        await Save(copy, saved => $"Tier \"{saved.Name}\" {(active ? "reaktiviert" : "archiviert")}.", error => _errorMessage = error);
+    }
+
+    private async Task<bool> Save(GhostTier tier, Func<GhostTier, string> success, Action<string> showError)
+    {
+        var instance = SelectedInstance;
+        if (instance == null)
+            return false;
+
+        _isSaving = true;
+        StateHasChanged();
+        try
+        {
+            var saved = await GhostApi.SaveTierAsync(instance, tier);
+            _successMessage = success(saved);
+            await LoadTiers();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Speichern des Tiers");
+            showError($"Fehler beim Speichern: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private static int ToCents(decimal amount) => (int)Math.Round(amount * 100m, MidpointRounding.AwayFromZero);
+
+    private static string Price(int? cents, string? currency) =>
+        cents == null ? "—" : $"{(cents.Value / 100m).ToString("0.00", CultureInfo.GetCultureInfo("de-AT"))} {currency}";
+}

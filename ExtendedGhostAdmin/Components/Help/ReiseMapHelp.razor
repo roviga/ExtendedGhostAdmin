@@ -1,0 +1,53 @@
+<h3>Wozu?</h3>
+<p>
+    Die KI erkennt die Orte in deinen Beiträgen. Du prüfst die Vorschläge und bestätigst sie. Danach veröffentlichst du alle
+    bestätigten Orte als OpenStreetMap-Karte auf einer eigenen Ghost-Seite, standardmäßig <code>/reisekarte/</code>.
+</p>
+
+<h3>Einrichten (Reiter „KI &amp; Karte“)</h3>
+<ul>
+    <li>
+        <strong>KI:</strong> Claude (API-Schlüssel von console.anthropic.com) oder Ollama (Cloud-Schlüssel oder eigener Server).
+        Diese KI nutzen auch Social Posts und der Themen-Plan.
+    </li>
+    <li>
+        <strong>OpenStreetMap-Abgleich:</strong> Die Koordinaten der KI werden durch genaue Treffer aus OpenStreetMap ersetzt.
+        Weicht ein Treffer stark von der KI ab, steht „Bitte prüfen“ beim Ort.
+    </li>
+    <li><strong>Kartenseite:</strong> Titel, Adresse (Slug), Einleitungstext und Höhe der Karte.</li>
+</ul>
+
+<h3>Orte ermitteln</h3>
+<ul>
+    <li><strong>Einzeln:</strong> Beitrag links wählen und „Orte per KI vorschlagen“ klicken.</li>
+    <li><strong>Viele auf einmal:</strong> Mit dem Knopf „KI für alle ohne Ort“ oder über Häkchen in der Liste und „KI für Auswahl“. Jeder Beitrag ist eine KI-Anfrage. „Abbrechen“ stoppt nach dem aktuellen Beitrag.</li>
+    <li>
+        <strong>Zusatzinfo:</strong> Liegt die KI daneben, trag einen Hinweis ein, zum Beispiel „Paphos liegt auf Zypern“ oder
+        „Es fehlt der Caledonia-Wasserfall“. Dann „Suche mit Zusatzinfo neu starten“ klicken. Die offenen Vorschläge werden
+        ersetzt, bestätigte Orte bleiben.
+    </li>
+</ul>
+
+<h3>Prüfen und bearbeiten</h3>
+<ul>
+    <li>
+        Die Farben der Marker:
+        <ul>
+            <li>Grün: bestätigt.</li>
+            <li>Orange: Vorschlag.</li>
+            <li>Grau: Ort eines anderen Beitrags.</li>
+        </ul>
+    </li>
+    <li>Einen Marker anklicken, um ihn zu bearbeiten. Ziehen verschiebt ihn.</li>
+    <li>Ein Klick in die freie Karte setzt die Position, für einen neuen Ort oder für die Zeile mit gedrücktem „📍“.</li>
+    <li>„Alle Marker dieses Beitrags löschen“ löscht nach Rückfrage alle Marker des Beitrags, auch die bestätigten.</li>
+    <li>„Ort selbst eintragen“: Namen eingeben und „In OSM suchen“ klicken, oder die Koordinaten direkt eingeben.</li>
+    <li>„Vorschläge bestätigen“ bestätigt alle offenen Vorschläge der angehakten Beiträge auf einmal.</li>
+</ul>
+
+<h3>Karte veröffentlichen</h3>
+<p>
+    „Karte veröffentlichen“ schreibt alle bestätigten Orte der Instanz auf die Kartenseite. Gibt es die Seite noch nicht, wird sie
+    als <strong>Entwurf</strong> angelegt. Du prüfst und veröffentlichst sie dann in Ghost. Eine vorhandene Seite behält ihren
+    Status, nur ihr Inhalt wird ersetzt.
+</p>

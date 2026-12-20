@@ -1,0 +1,49 @@
+<h3>Bis zu drei Instanzen</h3>
+<p>
+    Die App verwaltet höchstens <strong>drei</strong> Ghost-Blogs. Der Zähler „x von 3“ zeigt den Stand. Ist das Limit erreicht,
+    lässt sich keine neue Instanz mehr anlegen. Dafür erst eine Instanz löschen. Bestehende Instanzen kannst du weiter bearbeiten.
+</p>
+<p>
+    Der WP-Import am PC hat zwei Plätze. Für eine dritte Instanz musst du dort einen Platz ersetzen.
+</p>
+
+<h3>Ghost-Instanz anlegen</h3>
+<ol>
+    <li>In Ghost unter Einstellungen → Integrationen → „Add custom integration“ eine Integration anlegen, zum Beispiel „Extended Ghost Admin“.</li>
+    <li>Den <strong>Admin API Key</strong> kopieren. Er hat die Form <code>id:secret</code>.</li>
+    <li>
+        Hier Name, Ghost-URL (z. B. <code>https://blog.example.com</code>) und den Schlüssel eintragen.
+        Der Content API Key ist optional.
+    </li>
+    <li>
+        <strong>Lokaler Image-Ordner:</strong> Pfad zum Ordner <code>content/images</code> der Instanz. Die
+        <a href="images">Bilderverwaltung</a> braucht ihn zum Löschen und Tauschen von Dateien.
+    </li>
+</ol>
+
+<h3>Adresse prüfen</h3>
+<p>
+    Fehlt <code>https://</code>, ergänzt die App es. Nachgestellte Schrägstriche entfernt sie. Eine Adresse, die sich nicht
+    als Web-Adresse lesen lässt, wird nicht gespeichert. Die Angabe <code>/ghost</code> gehört nicht in die URL.
+</p>
+
+<h3>Ghost-URL geändert?</h3>
+<p>
+    Trag hier die neue Adresse ein. Meldet Ghost danach „Owner not found“, fehlt in Ghost der Benutzer mit der Rolle
+    Owner. Das wird in der Ghost-Datenbank behoben, nicht hier.
+</p>
+
+<h3>Fehler in der Konfigurationsdatei</h3>
+<p>
+    Ist <code>ghost-instances.json</code> beschädigt, zeigt die Seite die Fehlermeldung in Rot. Dann ist Speichern gesperrt,
+    damit die Datei nicht überschrieben wird. Korrigiere die Datei in einem Texteditor, am besten nach einer Sicherungskopie.
+    Stehen mehr als drei Instanzen in der Datei, bleiben alle erhalten, und die App zeigt einen Hinweis.
+</p>
+
+<h3>WP-Import am PC</h3>
+<p>
+    „Zum WP-Import übertragen“ schickt die Daten der Instanz an das Programm WpImport auf dem PC. Der Agent muss dafür
+    verbunden sein. Der Platz gibt an, welche Ghost-Konfiguration im WpImport ersetzt wird.
+</p>
+
+<p class="small text-muted">Die Schlüssel werden auf diesem Server in ghost-instances.json gespeichert.</p>

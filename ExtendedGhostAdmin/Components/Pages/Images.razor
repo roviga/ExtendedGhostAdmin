@@ -1,0 +1,1087 @@
+@page "/images"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inject GhostConfigService ConfigService
+@inject GhostApiService GhostApi
+@inject ImageAnalyzerService ImageAnalyzer
+@inject ImageReplacementService ReplacementService
+@inject ImageDeletionService DeletionService
+@inject ImageExportService ExportService
+@inject ImageDatabaseService DbService
+@inject IJSRuntime JsRuntime
+@inject ILogger<Images> Logger
+
+<PageTitle>Ghost Bilder</PageTitle>
+
+<HelpButton Title="Bilder"><ImagesHelp /></HelpButton>
+<h1>Ghost Bilderverwaltung</h1>
+
+@if (_instances.Count == 0)
+{
+    <div class="alert alert-warning">
+        Keine Ghost-Instanzen konfiguriert. Bitte zuerst unter <a href="settings">Einstellungen</a> eine Instanz anlegen.
+    </div>
+}
+else
+{
+    <div class="row mb-3">
+        <div class="col-md-2">
+            <label class="form-label">Ghost-Instanz</label>
+            <select class="form-select" @bind="_selectedInstanceId" @bind:after="OnInstanceChanged">
+                @foreach (var instance in _instances)
+                {
+                    <option value="@instance.Id">@instance.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Suche nach Bildname</label>
+            <input type="search" class="form-control" @bind="_nameSearch" @bind:event="oninput" @bind:after="ApplyFilters" placeholder="Dateiname oder Pfad..." />
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Suche nach Post</label>
+            <input type="search" class="form-control" @bind="_searchTerm" @bind:event="oninput" @bind:after="ApplyFilters" placeholder="Post-Titel..." />
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Autor</label>
+            <select class="form-select" @bind="_authorFilter" @bind:after="ApplyFilters">
+                <option value="">Alle Autoren</option>
+                @foreach (var author in _authors)
+                {
+                    <option value="@author.Id">@author.Name (@author.Count)</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Thema</label>
+            <select class="form-select" @bind="_themeFilter" @bind:after="ApplyFilters">
+                <option value="">Alle Themen</option>
+                @foreach (var theme in _themes)
+                {
+                    <option value="@theme.Name">@theme.Name (@theme.Count)</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Kategorie</label>
+            <select class="form-select" @bind="_categoryFilter" @bind:after="ApplyFilters">
+                <option value="">Alle Kategorien</option>
+                @foreach (var category in _categories)
+                {
+                    <option value="@category.Name">@category.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-12 d-flex align-items-end mt-3">
+            <button class="btn btn-outline-secondary me-2" @onclick="ResetFilters" title="Filter zurücksetzen">
+                <i class="bi bi-x-circle"></i>
+            </button>
+            <button class="btn btn-outline-primary me-2" @onclick="ReloadAsync" disabled="@(_isLoading || _isSyncing)"
+                    title="Liest die Bilder aus der Datenbank neu, ohne Ghost abzufragen">
+                @if (_isLoading)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                    <span>Lade...</span>
+                }
+                else
+                {
+                    <span>Aktualisieren</span>
+                }
+            </button>
+            <button class="btn btn-primary me-2" @onclick="SyncAsync" disabled="@(_isSyncing || _isLoading)"
+                    title="Fragt Ghost und den Bildordner ab und speichert das Ergebnis in der Datenbank">
+                @if (_isSyncing)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                    <span>Synchronisiere...</span>
+                }
+                else
+                {
+                    <span>Mit Ghost synchronisieren</span>
+                }
+            </button>
+
+            @if (_totalCount > 0)
+            {
+                <div class="btn-group me-2">
+                    <button class="btn btn-outline-success dropdown-toggle" data-bs-toggle="dropdown">
+                        Exportieren
+                    </button>
+                    <ul class="dropdown-menu">
+                        <li><button class="dropdown-item" @onclick="ExportCsv">CSV exportieren</button></li>
+                        <li><button class="dropdown-item" @onclick="ExportTxt">TXT exportieren</button></li>
+                        <li><button class="dropdown-item" @onclick="ExportSelectedZip">Ausgewählte als ZIP</button></li>
+                    </ul>
+                </div>
+
+                @if (_selectedImageUrls.Count > 0)
+                {
+                    <button class="btn btn-danger me-2" @onclick="DeleteSelected">
+                        Auswahl löschen (@_selectedImageUrls.Count)
+                    </button>
+                }
+            }
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_errorMessage))
+    {
+        <div class="alert alert-danger">@_errorMessage</div>
+    }
+
+    @if (!string.IsNullOrEmpty(_warningMessage))
+    {
+        <div class="alert alert-warning">@_warningMessage</div>
+    }
+
+    @if (!string.IsNullOrEmpty(_successMessage))
+    {
+        <div class="alert alert-success">@_successMessage</div>
+    }
+
+    @if (_hasLoaded && _counts.Total == 0)
+    {
+        <div class="alert alert-info">
+            Für diese Instanz liegen noch keine synchronisierten Daten vor. Bitte einmal <strong>Mit Ghost synchronisieren</strong> drücken.
+        </div>
+    }
+    else if (_needsSync)
+    {
+        <div class="alert alert-warning">
+            Die Daten stammen aus einer älteren Version. Bitte einmal <strong>Mit Ghost synchronisieren</strong> drücken, damit Verwendung und Originale stimmen.
+        </div>
+    }
+
+    @if (_counts.Total > 0)
+    {
+        <div class="row mb-3 align-items-center">
+            <div class="col">
+                <div class="btn-group" role="group">
+                    <button class="btn btn-outline-secondary @GetFilterClass(ImageKind.All)" @onclick="() => SetFilter(ImageKind.All)">Alle (@_counts.Total)</button>
+                    <button class="btn btn-outline-secondary @GetFilterClass(ImageKind.Feature)" @onclick="() => SetFilter(ImageKind.Feature)">Feature (@_counts.Feature)</button>
+                    <button class="btn btn-outline-secondary @GetFilterClass(ImageKind.Content)" @onclick="() => SetFilter(ImageKind.Content)">Content (@_counts.Content)</button>
+                    <button class="btn btn-outline-danger @GetFilterClass(ImageKind.Orphaned)" @onclick="() => SetFilter(ImageKind.Orphaned)">Verwaist (@_counts.Orphaned)</button>
+                    <button class="btn btn-outline-secondary @GetFilterClass(ImageKind.Original)" @onclick="() => SetFilter(ImageKind.Original)">Originale (@_counts.Original)</button>
+                    <button class="btn btn-outline-secondary @GetFilterClass(ImageKind.Tag)" @onclick="() => SetFilter(ImageKind.Tag)">Tags (@_counts.Tag)</button>
+                    <button class="btn btn-outline-secondary @GetFilterClass(ImageKind.Category)" @onclick="() => SetFilter(ImageKind.Category)">Kategorie (@_counts.Category)</button>
+                </div>
+            </div>
+            <div class="col-auto">
+                <span class="text-muted small">
+                    Gefiltert: <strong>@_totalCount</strong> von @_counts.Total
+                </span>
+            </div>
+            <div class="col-auto">
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="selectAllOrphaned" @onchange="ToggleSelectAllOrphaned" checked="@_selectAllOrphaned" />
+                    <label class="form-check-label" for="selectAllOrphaned">Alle verwaisten auswählen</label>
+                </div>
+            </div>
+            <div class="col-auto">
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="selectAllOriginals" @onchange="ToggleSelectAllOriginals" checked="@_selectAllOriginals" />
+                    <label class="form-check-label" for="selectAllOriginals">Alle Originale auswählen</label>
+                </div>
+            </div>
+        </div>
+
+        @if (_totalCount == 0)
+        {
+            <div class="alert alert-info">Für diesen Filter gibt es keine Bilder.</div>
+        }
+
+        <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-4">
+            @foreach (var image in _pageItems)
+            {
+                <div class="col">
+                    <div class="card h-100 @GetCardClass(image)">
+                        @if (image.CanDelete)
+                        {
+                            <div class="card-header py-1">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" checked="@_selectedImageUrls.Contains(image.Url)" @onchange="e => ToggleSelection(image, e)" id="chk-@image.Url.GetHashCode()" />
+                                    <label class="form-check-label small" for="chk-@image.Url.GetHashCode()">Auswählen</label>
+                                </div>
+                            </div>
+                        }
+                        <div class="card-img-top bg-light d-flex align-items-center justify-content-center" style="height: 200px;">
+                            <img src="@image.Url" alt="@image.FileName" class="img-fluid" style="max-height: 100%; max-width: 100%; object-fit: contain;" loading="lazy" />
+                        </div>
+                        <div class="card-body">
+                            <h5 class="card-title text-truncate" title="@image.FileName">@image.FileName</h5>
+                            <p class="card-text small text-muted">
+                                <strong>@(image.IsExternal ? "Adresse:" : "Pfad:")</strong> <span class="text-truncate d-block" title="@image.RelativePath">@image.RelativePath</span>
+                                @if (image.HasLocalFile)
+                                {
+                                    <strong>Größe:</strong> @image.FormattedFileSize<br />
+                                    <strong>Dimensionen:</strong> @image.Dimensions<br />
+                                    <strong>Datei-Datum:</strong> @image.LastModified.ToString("dd.MM.yyyy HH:mm")<br />
+                                }
+                                @if (!string.IsNullOrEmpty(image.AuthorName))
+                                {
+                                    <strong>Autor:</strong> @image.AuthorName<br />
+                                }
+                                @if (!string.IsNullOrEmpty(image.Theme))
+                                {
+                                    <strong>Thema:</strong> @image.Theme<br />
+                                }
+                                @if (image.CaptureDate.HasValue)
+                                {
+                                    <strong>Aufnahmedatum:</strong> @image.CaptureDate.Value.ToString("dd.MM.yyyy HH:mm")<br />
+                                }
+                                @if (!string.IsNullOrEmpty(image.CameraModel))
+                                {
+                                    <strong>Kamera:</strong> @image.CameraDisplay<br />
+                                    <span class="d-block">@image.ExifSummary</span>
+                                }
+                            </p>
+
+                            @if (image.IsExternal)
+                            {
+                                <div class="alert alert-secondary py-1 px-2 mb-2 small">
+                                    🔗 Externes Bild – liegt auf einer fremden Website, nicht in dieser Ghost-Instanz
+                                </div>
+                            }
+                            else if (image.IsMissing)
+                            {
+                                <div class="alert alert-danger py-1 px-2 mb-2 small">
+                                    ⚠️ Datei fehlt – wird in Ghost verwendet, liegt aber nicht im Bildordner der Instanz
+                                </div>
+                            }
+
+                            @if (image.IsOriginal)
+                            {
+                                <div class="alert alert-info py-1 px-2 mb-2 small">
+                                    Originaldatei von <strong>@image.OriginalOf</strong>
+                                    @(image.IsOrphaned ? "(Bild wird nicht verwendet)" : "(Bild wird verwendet)")
+                                </div>
+                            }
+                            else if (image.IsOrphaned)
+                            {
+                                <div class="alert alert-warning py-1 px-2 mb-2 small">
+                                    ⚠️ Verwaist (nicht in Posts verwendet)
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="mb-2">
+                                    <small class="text-muted">Verwendet in:</small>
+                                    <ul class="list-unstyled small mb-0">
+                                        @foreach (var post in image.UsedInPosts.Take(3))
+                                        {
+                                            <li>
+                                                <span class="badge @GetBadgeClass(post) me-1">
+                                                    @post.BadgeText
+                                                </span>
+                                                <span title="@post.Title">@post.Title</span>
+                                            </li>
+                                        }
+                                        @if (image.UsedInPosts.Count > 3)
+                                        {
+                                            <li class="text-muted">... und @(image.UsedInPosts.Count - 3) weitere</li>
+                                        }
+                                    </ul>
+                                </div>
+                            }
+
+                            <div class="d-flex gap-2 flex-wrap">
+                                @if (image.HasLocalFile)
+                                {
+                                    <button class="btn btn-sm btn-outline-primary" @onclick="() => ShowReplaceDialog(image)">
+                                        Tauschen
+                                    </button>
+                                }
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => ShowEditDialog(image)">
+                                    Bearbeiten
+                                </button>
+                                @if (image.CanDelete)
+                                {
+                                    <button class="btn btn-sm btn-outline-danger" @onclick="() => ShowDeleteDialog(image)">
+                                        Löschen
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+
+        @if (LastPage > 1)
+        {
+            <nav class="d-flex align-items-center justify-content-center gap-3 mt-4">
+                <button class="btn btn-outline-secondary btn-sm" @onclick="() => GoToPageAsync(_page - 1)" disabled="@(_page <= 1)">Zurück</button>
+                <span class="small">Seite @_page von @LastPage</span>
+                <button class="btn btn-outline-secondary btn-sm" @onclick="() => GoToPageAsync(_page + 1)" disabled="@(_page >= LastPage)">Weiter</button>
+            </nav>
+        }
+    }
+    else if (!_isLoading && _hasLoaded && _counts.Total == 0)
+    {
+        <div class="alert alert-info">Keine Bilder gefunden.</div>
+    }
+}
+
+@if (_showReplaceDialog && _selectedImage != null)
+{
+    <div class="modal show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.5);">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Bild tauschen: @_selectedImage.FileName</h5>
+                    <button type="button" class="btn-close" @onclick="CloseReplaceDialog"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row">
+                        <div class="col-md-6">
+                            <h6>Aktuelles Bild</h6>
+                            <img src="@_selectedImage.Url" class="img-fluid border" alt="Aktuell" />
+                            <p class="small text-muted mt-2">
+                                @_selectedImage.FormattedFileSize | @_selectedImage.Dimensions
+                            </p>
+                        </div>
+                        <div class="col-md-6">
+                            <h6>Neues Bild</h6>
+                            <InputFile OnChange="LoadNewImage" class="form-control" accept="image/*" />
+                            @if (_newImagePreview != null)
+                            {
+                                <img src="@_newImagePreview" class="img-fluid border mt-2" alt="Vorschau" />
+                            }
+                        </div>
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(_replaceError))
+                    {
+                        <div class="alert alert-danger mt-3">@_replaceError</div>
+                    }
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseReplaceDialog">Abbrechen</button>
+                    <button type="button" class="btn btn-primary" @onclick="ReplaceImage" disabled="@(_newImageBytes == null || _isReplacing)">
+                        @if (_isReplacing)
+                        {
+                            <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                            <span>Tausche...</span>
+                        }
+                        else
+                        {
+                            <span>Hochladen & Ersetzen</span>
+                        }
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_showDeleteDialog && _selectedImage != null)
+{
+    <div class="modal show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.5);">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Bild löschen</h5>
+                    <button type="button" class="btn-close" @onclick="CloseDeleteDialog"></button>
+                </div>
+                <div class="modal-body">
+                    <p>Möchtest du wirklich <strong>@_selectedImage.FileName</strong> löschen?</p>
+                    <div class="alert alert-warning">
+                        @if (_selectedImage.IsOriginal)
+                        {
+                            <text>Das ist die unkomprimierte Originaldatei von <strong>@_selectedImage.OriginalOf</strong>. Das Bild selbst bleibt erhalten.</text>
+                        }
+                        else
+                        {
+                            <text>⚠️ Dieses Bild ist verwaist und wird in keinem Post verwendet.</text>
+                        }
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseDeleteDialog">Abbrechen</button>
+                    <button type="button" class="btn btn-danger" @onclick="DeleteImage">
+                        Löschen
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_showBulkDeleteDialog)
+{
+    <div class="modal show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.5);">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Ausgewählte Bilder löschen</h5>
+                    <button type="button" class="btn-close" @onclick="CloseBulkDeleteDialog"></button>
+                </div>
+                <div class="modal-body">
+                    <p>
+                        Möchtest du wirklich <strong>@_bulkDeleteList.Count</strong> Dateien löschen
+                        (@_bulkDeleteList.Count(i => i.IsOriginal) Originaldateien,
+                        @_bulkDeleteList.Count(i => !i.IsOriginal) verwaiste Bilder)?
+                    </p>
+                    <ul class="list-group small">
+                        @foreach (var img in _bulkDeleteList.Take(10))
+                        {
+                            <li class="list-group-item">@img.FileName</li>
+                        }
+                        @if (_bulkDeleteList.Count > 10)
+                        {
+                            <li class="list-group-item text-muted">... und @(_bulkDeleteList.Count - 10) weitere</li>
+                        }
+                    </ul>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseBulkDeleteDialog">Abbrechen</button>
+                    <button type="button" class="btn btn-danger" @onclick="DeleteSelectedConfirmed" disabled="@_isDeleting">
+                        @if (_isDeleting)
+                        {
+                            <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                            <span>Lösche...</span>
+                        }
+                        else
+                        {
+                            <span>Alle löschen</span>
+                        }
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_showEditDialog && _editingImage != null)
+{
+    <div class="modal show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.5);">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Bild bearbeiten: @_editingImage.FileName</h5>
+                    <button type="button" class="btn-close" @onclick="CloseEditDialog"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row">
+                        <div class="col-md-6">
+                            <img src="@_editingImage.Url" class="img-fluid border" alt="@_editingImage.FileName" />
+                        </div>
+                        <div class="col-md-6">
+                            <div class="mb-3">
+                                <label class="form-label">Autor</label>
+                                <select class="form-select" @bind="_editAuthorId">
+                                    <option value="">(keiner)</option>
+                                    @foreach (var user in _ghostUsers)
+                                    {
+                                        <option value="@user.Id">@user.Name</option>
+                                    }
+                                </select>
+                            </div>
+
+                            <div class="mb-3">
+                                <label class="form-label">Thema</label>
+                                <input type="text" class="form-control" @bind="_editTheme" placeholder="z.B. Landschaft, Portrait..." />
+                            </div>
+
+                            <div class="mb-3">
+                                <label class="form-label">Aufnahmedatum</label>
+                                <InputDate class="form-control" @bind-Value="_editCaptureDate" />
+                            </div>
+
+                            <div class="alert alert-info small">
+                                <strong>Kamera:</strong> @_editingImage.CameraDisplay<br />
+                                <strong>EXIF:</strong> @_editingImage.ExifSummary<br />
+                                <strong>Dateigröße:</strong> @_editingImage.FormattedFileSize | @_editingImage.Dimensions
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseEditDialog">Abbrechen</button>
+                    <button type="button" class="btn btn-primary" @onclick="SaveEdit" disabled="@_isSavingEdit">
+                        @if (_isSavingEdit)
+                        {
+                            <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                            <span>Speichere...</span>
+                        }
+                        else
+                        {
+                            <span>Speichern</span>
+                        }
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    // Bilder pro Seite; die Liste wird seitenweise aus der Datenbank gelesen
+    private const int PageSize = 60;
+
+    private List<GhostInstance> _instances = new();
+    private string _selectedInstanceId = "";
+    private string _searchTerm = "";
+    private string _nameSearch = "";
+    private string _authorFilter = "";
+    private string _themeFilter = "";
+    private string _categoryFilter = "";
+    private ImageKind _currentFilter = ImageKind.All;
+
+    // Zahlen und Auswahllisten der Instanz (aus der Datenbank)
+    private ImageCounts _counts = new(0, 0, 0, 0, 0, 0, 0);
+    private List<(string Id, string Name, int Count)> _authors = new();
+    private List<(string Name, int Count)> _themes = new();
+    private List<(string Name, int Count)> _categories = new();
+
+    // Aktuelle Seite
+    private List<GhostImage> _pageItems = new();
+    private int _page = 1;
+    private int _totalCount;
+
+    private bool _needsSync;
+    private bool _hasLoaded;
+    private bool _isLoading;
+    private bool _isSyncing;
+    private string? _warningMessage;
+    private string? _errorMessage;
+    private string? _successMessage;
+
+    private GhostImage? _selectedImage;
+    private bool _showReplaceDialog;
+    private bool _showDeleteDialog;
+    private bool _showBulkDeleteDialog;
+    private IBrowserFile? _newImageFile;
+    private string? _newImagePreview;
+    private byte[]? _newImageBytes;
+    private string? _replaceError;
+    private bool _isReplacing;
+    private bool _isDeleting;
+
+    // Auswahl bleibt über Seiten hinweg erhalten
+    private HashSet<string> _selectedImageUrls = new();
+    private bool _selectAllOrphaned;
+    private bool _selectAllOriginals;
+    private List<GhostImage> _bulkDeleteList = new();
+
+    private List<GhostUser> _ghostUsers = new();
+
+    private GhostImage? _editingImage;
+    private bool _showEditDialog;
+    private string? _editAuthorId;
+    private string? _editTheme;
+    private DateTime? _editCaptureDate;
+    private bool _isSavingEdit;
+
+    private int LastPage => Math.Max(1, (int)Math.Ceiling(_totalCount / (double)PageSize));
+
+    // Filter der aktuellen Ansicht; wird vollständig in SQL ausgewertet
+    private ImageQuery CurrentQuery => new(
+        _selectedInstanceId,
+        _currentFilter,
+        Opt(_nameSearch),
+        Opt(_searchTerm),
+        Opt(_authorFilter),
+        Opt(_themeFilter),
+        Opt(_categoryFilter));
+
+    private GhostInstance? SelectedInstance => _instances.FirstOrDefault(i => i.Id == _selectedInstanceId);
+
+    private static string? Opt(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    protected override void OnInitialized()
+    {
+        var config = ConfigService.Load();
+        _instances = config.Instances;
+        _selectedInstanceId = _instances.FirstOrDefault()?.Id ?? "";
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Beim Öffnen direkt die Daten aus der Datenbank laden (ohne Abfrage bei Ghost)
+        if (firstRender && !_hasLoaded && !string.IsNullOrEmpty(_selectedInstanceId))
+            await ReloadAsync();
+    }
+
+    private async Task OnInstanceChanged()
+    {
+        _selectedImageUrls.Clear();
+        _selectAllOrphaned = false;
+        _selectAllOriginals = false;
+        _authorFilter = "";
+        _themeFilter = "";
+        _categoryFilter = "";
+        _page = 1;
+        _warningMessage = null;
+        _successMessage = null;
+        await ReloadAsync();
+    }
+
+    // Liest Zahlen, Auswahllisten und die Seite aus der Datenbank. Fragt Ghost nicht ab.
+    private async Task ReloadAsync()
+    {
+        if (string.IsNullOrEmpty(_selectedInstanceId))
+            return;
+
+        _isLoading = true;
+        _errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            await LoadListsAsync();
+            await LoadPageAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Laden der Bilder");
+            _errorMessage = $"Fehler: {ex.Message}";
+        }
+        finally
+        {
+            _isLoading = false;
+            _hasLoaded = true;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadListsAsync()
+    {
+        _counts = await DbService.GetCountsAsync(_selectedInstanceId);
+        _authors = await DbService.GetAuthorsAsync(_selectedInstanceId);
+        _themes = await DbService.GetThemeCountsAsync(_selectedInstanceId);
+        _categories = await DbService.GetCategoryCountsAsync(_selectedInstanceId);
+        _needsSync = await DbService.NeedsSyncAsync(_selectedInstanceId);
+    }
+
+    private async Task LoadPageAsync()
+    {
+        var result = await DbService.GetPageAsync(CurrentQuery, _page, PageSize);
+        _totalCount = result.TotalCount;
+
+        // Liegt die Seite nach einer Filteränderung über dem Ende, auf die letzte Seite springen
+        if (_page > LastPage)
+        {
+            _page = LastPage;
+            result = await DbService.GetPageAsync(CurrentQuery, _page, PageSize);
+        }
+
+        _pageItems = result.Items;
+    }
+
+    // Fragt Ghost (Benutzer, Posts, Seiten, Tags, Website) und den Bildordner ab und speichert das Ergebnis
+    private async Task SyncAsync()
+    {
+        var instance = SelectedInstance;
+        if (instance == null)
+            return;
+
+        _isSyncing = true;
+        _errorMessage = null;
+        _successMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            _ghostUsers = await GhostApi.GetUsersAsync(instance);
+            var result = await ImageAnalyzer.SyncInstanceAsync(instance);
+            _warningMessage = ImageAnalyzer.LastWarning;
+
+            await LoadListsAsync();
+            await LoadPageAsync();
+
+            if (_warningMessage == null)
+                _successMessage = $"Synchronisiert: {result.Total} Bilder, davon {result.Orphaned} verwaist.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler bei der Synchronisation");
+            _errorMessage = $"Fehler bei der Synchronisation: {ex.Message}";
+        }
+        finally
+        {
+            _isSyncing = false;
+            _hasLoaded = true;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ApplyFilters()
+    {
+        _page = 1;
+        _errorMessage = null;
+        try
+        {
+            await LoadPageAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Filtern der Bilder");
+            _errorMessage = $"Fehler: {ex.Message}";
+        }
+    }
+
+    private async Task ResetFilters()
+    {
+        _authorFilter = "";
+        _themeFilter = "";
+        _categoryFilter = "";
+        _searchTerm = "";
+        _nameSearch = "";
+        _currentFilter = ImageKind.All;
+        await ApplyFilters();
+    }
+
+    private async Task SetFilter(ImageKind kind)
+    {
+        _currentFilter = kind;
+        await ApplyFilters();
+    }
+
+    private async Task GoToPageAsync(int page)
+    {
+        _page = Math.Clamp(page, 1, LastPage);
+        try
+        {
+            await LoadPageAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Wechseln der Seite");
+            _errorMessage = $"Fehler: {ex.Message}";
+        }
+    }
+
+    private string GetFilterClass(ImageKind kind) => _currentFilter == kind ? "active" : "";
+
+    private string GetCardClass(GhostImage image) => image.IsOrphaned ? "border-danger" : "";
+
+    private static string GetBadgeClass(PostReference reference) => reference.SourceType switch
+    {
+        "Tag" => "bg-success",
+        "Benutzer" or "Website" => "bg-info text-dark",
+        _ => reference.IsFeatureImage ? "bg-primary" : "bg-secondary"
+    };
+
+    private void ToggleSelection(GhostImage image, ChangeEventArgs e)
+    {
+        var isSelected = e.Value is bool b && b;
+        if (isSelected)
+            _selectedImageUrls.Add(image.Url);
+        else
+            _selectedImageUrls.Remove(image.Url);
+
+        _selectAllOrphaned = false;
+        _selectAllOriginals = false;
+        StateHasChanged();
+    }
+
+    // Wirkt auf alle Treffer des Filters in der Datenbank, nicht nur auf die angezeigte Seite
+    private async Task ToggleSelectAllOrphaned(ChangeEventArgs e)
+    {
+        _selectAllOrphaned = e.Value is bool b && b;
+        await SetSelectionAsync(ImageKind.Orphaned, _selectAllOrphaned);
+    }
+
+    private async Task ToggleSelectAllOriginals(ChangeEventArgs e)
+    {
+        _selectAllOriginals = e.Value is bool b && b;
+        await SetSelectionAsync(ImageKind.Original, _selectAllOriginals);
+    }
+
+    private async Task SetSelectionAsync(ImageKind kind, bool selected)
+    {
+        var urls = await DbService.GetMatchingUrlsAsync(CurrentQuery with { Kind = kind });
+        foreach (var url in urls)
+        {
+            if (selected)
+                _selectedImageUrls.Add(url);
+            else
+                _selectedImageUrls.Remove(url);
+        }
+        StateHasChanged();
+    }
+
+    private void ShowReplaceDialog(GhostImage image)
+    {
+        _selectedImage = image;
+        _showReplaceDialog = true;
+        _newImageFile = null;
+        _newImageBytes = null;
+        _newImagePreview = null;
+        _replaceError = null;
+    }
+
+    private void CloseReplaceDialog()
+    {
+        _showReplaceDialog = false;
+        _selectedImage = null;
+        _newImageFile = null;
+        _newImageBytes = null;
+        _newImagePreview = null;
+        _replaceError = null;
+    }
+
+    private void ShowDeleteDialog(GhostImage image)
+    {
+        _selectedImage = image;
+        _showDeleteDialog = true;
+    }
+
+    private void CloseDeleteDialog()
+    {
+        _showDeleteDialog = false;
+        _selectedImage = null;
+    }
+
+    private void CloseBulkDeleteDialog()
+    {
+        _showBulkDeleteDialog = false;
+    }
+
+    // Lädt die ausgewählten, löschbaren Bilder aus der Datenbank und öffnet die Bestätigung
+    private async Task DeleteSelected()
+    {
+        _bulkDeleteList = (await DbService.GetByUrlsAsync(_selectedInstanceId, _selectedImageUrls.ToList()))
+            .Where(i => i.CanDelete)
+            .ToList();
+
+        if (_bulkDeleteList.Count > 0)
+            _showBulkDeleteDialog = true;
+    }
+
+    private async Task DeleteSelectedConfirmed()
+    {
+        _isDeleting = true;
+        StateHasChanged();
+
+        try
+        {
+            int success = 0, failed = 0;
+            foreach (var image in _bulkDeleteList)
+            {
+                if (await DeletionService.DeleteImageAsync(image))
+                {
+                    success++;
+                    if (image.ManagedImageId.HasValue)
+                        await DbService.DeleteAsync(image.ManagedImageId.Value);
+                }
+                else
+                {
+                    failed++;
+                }
+            }
+
+            _selectedImageUrls.Clear();
+            _selectAllOrphaned = false;
+            _selectAllOriginals = false;
+            _bulkDeleteList = new List<GhostImage>();
+            await ReloadAsync();
+            _successMessage = $"{success} Dateien gelöscht, {failed} fehlgeschlagen.";
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Fehler beim Löschen: {ex.Message}";
+        }
+        finally
+        {
+            _isDeleting = false;
+            _showBulkDeleteDialog = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task DeleteImage()
+    {
+        if (_selectedImage == null) return;
+
+        try
+        {
+            var success = await DeletionService.DeleteImageAsync(_selectedImage);
+            if (success)
+            {
+                _selectedImageUrls.Remove(_selectedImage.Url);
+                if (_selectedImage.ManagedImageId.HasValue)
+                    await DbService.DeleteAsync(_selectedImage.ManagedImageId.Value);
+                var deletedName = _selectedImage.FileName;
+                CloseDeleteDialog();
+                await ReloadAsync();
+                _successMessage = $"{deletedName} gelöscht.";
+            }
+            else
+            {
+                _errorMessage = "Bild konnte nicht gelöscht werden.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Fehler beim Löschen: {ex.Message}";
+        }
+    }
+
+    private async Task ShowEditDialog(GhostImage image)
+    {
+        _editingImage = image;
+        _editAuthorId = image.AuthorId;
+        _editTheme = image.Theme;
+        _editCaptureDate = image.CaptureDate;
+        _showEditDialog = true;
+
+        // Benutzerliste nur laden, wenn sie noch nicht da ist
+        if (_ghostUsers.Count == 0 && SelectedInstance is { } instance)
+        {
+            try
+            {
+                _ghostUsers = await GhostApi.GetUsersAsync(instance);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "Ghost-Benutzer konnten nicht geladen werden");
+            }
+        }
+    }
+
+    private void CloseEditDialog()
+    {
+        _showEditDialog = false;
+        _editingImage = null;
+        _editAuthorId = null;
+        _editTheme = null;
+        _editCaptureDate = null;
+    }
+
+    private async Task SaveEdit()
+    {
+        if (_editingImage?.ManagedImageId == null) return;
+
+        _isSavingEdit = true;
+        StateHasChanged();
+
+        try
+        {
+            var selectedAuthor = _ghostUsers.FirstOrDefault(u => u.Id == _editAuthorId);
+            var fileName = _editingImage.FileName;
+            var id = _editingImage.ManagedImageId.Value;
+            await DbService.UpdateAuthorAsync(id, _editAuthorId, selectedAuthor?.Name);
+            await DbService.UpdateThemeAsync(id, _editTheme);
+            await DbService.UpdateCaptureDateAsync(id, _editCaptureDate);
+
+            CloseEditDialog();
+            await ReloadAsync();
+            _successMessage = $"{fileName} aktualisiert.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Speichern der Bild-Metadaten");
+            _errorMessage = $"Fehler beim Speichern: {ex.Message}";
+        }
+        finally
+        {
+            _isSavingEdit = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadNewImage(InputFileChangeEventArgs e)
+    {
+        _newImageFile = e.File;
+        _newImageBytes = null;
+        _replaceError = null;
+
+        try
+        {
+            using var stream = _newImageFile.OpenReadStream(maxAllowedSize: 104857600);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            var bytes = ms.ToArray();
+            _newImageBytes = bytes;
+            _newImagePreview = $"data:{_newImageFile.ContentType};base64,{Convert.ToBase64String(bytes)}";
+        }
+        catch (Exception ex)
+        {
+            _replaceError = $"Fehler beim Lesen der Datei: {ex.Message}";
+        }
+
+        StateHasChanged();
+    }
+
+    private async Task ReplaceImage()
+    {
+        if (_selectedImage == null || _newImageFile == null || _newImageBytes == null)
+            return;
+
+        _isReplacing = true;
+        _replaceError = null;
+        StateHasChanged();
+
+        try
+        {
+            var image = _selectedImage;
+            var name = image.FileName;
+            var result = await ReplacementService.ReplaceImageAsync(image, _newImageBytes!, _newImageFile.Name);
+
+            if (result.Success)
+            {
+                // Größe und EXIF der getauschten Datei in der Datenbank nachziehen
+                if (SelectedInstance is { } instance && !string.IsNullOrEmpty(image.FilePath))
+                    await ImageAnalyzer.RefreshFileAsync(instance, image.FilePath);
+
+                CloseReplaceDialog();
+                await ReloadAsync();
+                _successMessage = $"{name} getauscht" +
+                                  (result.OriginalReplaced ? ", Original (_o) mit ersetzt" : "") +
+                                  (result.VariantsRemoved > 0 ? $", {result.VariantsRemoved} Größenvarianten gelöscht (Ghost erzeugt sie neu)" : "") +
+                                  ". Wird noch das alte Bild angezeigt, liegt es im Browser-Cache (Strg+F5) bzw. im Cache eines CDN." +
+                                  string.Concat(result.Notes.Select(n => " " + n));
+            }
+            else
+            {
+                _replaceError = result.Error ?? "Bild konnte nicht ersetzt werden.";
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Tauschen des Bildes");
+            _replaceError = $"Fehler: {ex.Message}";
+        }
+        finally
+        {
+            _isReplacing = false;
+            StateHasChanged();
+        }
+    }
+
+    // Exporte beziehen sich auf alle Treffer des Filters, nicht nur auf die angezeigte Seite
+    private async Task ExportCsv()
+    {
+        var images = await DbService.GetAllMatchingAsync(CurrentQuery);
+        var data = ExportService.ExportToCsv(images);
+        await DownloadFileAsync($"ghost-images-{DateTime.Now:yyyyMMdd-HHmm}.csv", data, "text/csv");
+    }
+
+    private async Task ExportTxt()
+    {
+        var images = await DbService.GetAllMatchingAsync(CurrentQuery);
+        var data = ExportService.ExportToTxt(images);
+        await DownloadFileAsync($"ghost-images-{DateTime.Now:yyyyMMdd-HHmm}.txt", data, "text/plain");
+    }
+
+    private async Task ExportSelectedZip()
+    {
+        var selectedImages = await DbService.GetByUrlsAsync(_selectedInstanceId, _selectedImageUrls.ToList());
+        if (!selectedImages.Any())
+        {
+            _errorMessage = "Keine Bilder ausgewählt.";
+            return;
+        }
+
+        var data = await ExportService.ExportToZipAsync(selectedImages);
+        await DownloadFileAsync($"ghost-images-{DateTime.Now:yyyyMMdd-HHmm}.zip", data, "application/zip");
+    }
+
+    private async Task DownloadFileAsync(string fileName, byte[] data, string contentType)
+    {
+        var base64 = Convert.ToBase64String(data);
+        await JsRuntime.InvokeVoidAsync("downloadFileFromBase64", fileName, base64, contentType);
+    }
+}

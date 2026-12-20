@@ -1,0 +1,541 @@
+@page "/tags"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inject GhostConfigService ConfigService
+@inject GhostApiService GhostApi
+@inject ImageAnalyzerService ImageAnalyzer
+@inject ILogger<Tags> Logger
+
+<PageTitle>Ghost Tags</PageTitle>
+
+<HelpButton Title="Tags"><TagsHelp /></HelpButton>
+<h1>Tags</h1>
+
+@if (_instances.Count == 0)
+{
+    <div class="alert alert-warning">
+        Keine Ghost-Instanzen konfiguriert. Bitte zuerst unter <a href="settings">Einstellungen</a> eine Instanz anlegen.
+    </div>
+}
+else
+{
+    <div class="row mb-3">
+        <div class="col-md-3">
+            <label class="form-label">Ghost-Instanz</label>
+            <select class="form-select" @bind="_selectedInstanceId" @bind:after="LoadTags">
+                @foreach (var instance in _instances)
+                {
+                    <option value="@instance.Id">@instance.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-3">
+            <label class="form-label">Suche nach Tag</label>
+            <input type="search" class="form-control" @bind="_tagSearch" @bind:event="oninput" placeholder="Name oder Slug..." />
+        </div>
+        <div class="col-md-3 d-flex align-items-end">
+            <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="onlyWithoutImage" @bind="_onlyWithoutImage" />
+                <label class="form-check-label" for="onlyWithoutImage">Nur Tags ohne Bild</label>
+            </div>
+        </div>
+        <div class="col-md-3 d-flex align-items-end">
+            <button class="btn btn-primary" @onclick="LoadTags" disabled="@_isLoading">
+                @if (_isLoading)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                    <span>Lade...</span>
+                }
+                else
+                {
+                    <span>Tags laden</span>
+                }
+            </button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_errorMessage))
+    {
+        <div class="alert alert-danger">@_errorMessage</div>
+    }
+
+    @if (!string.IsNullOrEmpty(_successMessage))
+    {
+        <div class="alert alert-success">@_successMessage</div>
+    }
+
+    @if (_tags.Count > 0)
+    {
+        <p class="text-muted small">Angezeigt: <strong>@FilteredTags.Count</strong> von @_tags.Count Tags</p>
+
+        <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-4">
+            @foreach (var tag in FilteredTags)
+            {
+                <div class="col">
+                    <div class="card h-100">
+                        <div class="card-img-top bg-light d-flex align-items-center justify-content-center" style="height: 160px;">
+                            @if (!string.IsNullOrEmpty(tag.FeatureImage))
+                            {
+                                <img src="@tag.FeatureImage" alt="@tag.Name" style="max-height: 100%; max-width: 100%; object-fit: contain;" loading="lazy" />
+                            }
+                            else
+                            {
+                                <span class="text-muted small">Kein Bild</span>
+                            }
+                        </div>
+                        <div class="card-body">
+                            <h5 class="card-title">
+                                @tag.Name
+                                @if (tag.IsInternal)
+                                {
+                                    <span class="badge bg-secondary ms-1">intern</span>
+                                }
+                            </h5>
+                            <p class="card-text small text-muted mb-2">
+                                <strong>Slug:</strong> @tag.Slug<br />
+                                <strong>Posts:</strong> @tag.PostCount
+                            </p>
+                            <p class="card-text small">
+                                @if (string.IsNullOrEmpty(tag.Description))
+                                {
+                                    <span class="text-muted fst-italic">Keine Beschreibung</span>
+                                }
+                                else
+                                {
+                                    @Truncate(tag.Description, 160)
+                                }
+                            </p>
+                            <button class="btn btn-sm btn-outline-primary" @onclick="() => ShowEditDialog(tag)">Bearbeiten</button>
+                            @if (!string.IsNullOrEmpty(tag.Url) && !tag.IsInternal)
+                            {
+                                <a class="btn btn-sm btn-outline-secondary ms-1" href="@tag.Url" target="_blank" rel="noopener">Ansehen</a>
+                            }
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+    else if (!_isLoading && _hasLoaded)
+    {
+        <div class="alert alert-info">Keine Tags gefunden.</div>
+    }
+}
+
+@if (_editingTag != null)
+{
+    <div class="modal show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.5);">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Tag bearbeiten: @_editingTag.Name</h5>
+                    <button type="button" class="btn-close" @onclick="CloseEditDialog"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row">
+                        <div class="col-md-5">
+                            <label class="form-label">Bild</label>
+                            <div class="bg-light border d-flex align-items-center justify-content-center mb-2" style="height: 200px;">
+                                @if (!string.IsNullOrEmpty(EditImagePreview))
+                                {
+                                    <img src="@EditImagePreview" alt="Tag-Bild" style="max-height: 100%; max-width: 100%; object-fit: contain;" />
+                                }
+                                else
+                                {
+                                    <span class="text-muted small">Kein Bild</span>
+                                }
+                            </div>
+                            @if (_uploadFileName != null)
+                            {
+                                <p class="small text-muted mb-2">Neu: <strong>@_uploadFileName</strong> – wird beim Speichern zu Ghost hochgeladen.</p>
+                            }
+                            else if (!string.IsNullOrEmpty(_editImageUrl))
+                            {
+                                <p class="small text-muted text-truncate mb-2" title="@_editImageUrl">@System.IO.Path.GetFileName(_editImageUrl)</p>
+                            }
+
+                            <div class="d-flex flex-wrap gap-2">
+                                <button class="btn btn-sm btn-outline-primary" @onclick="OpenPicker">Vorhandenes Bild wählen</button>
+                                <label class="btn btn-sm btn-outline-primary mb-0">
+                                    Eigenes hochladen
+                                    <InputFile OnChange="OnUploadSelected" accept="image/jpeg,image/png,image/gif,image/webp,image/svg+xml" class="d-none" />
+                                </label>
+                                @if (!string.IsNullOrEmpty(EditImagePreview))
+                                {
+                                    <button class="btn btn-sm btn-outline-danger" @onclick="RemoveImage">Bild entfernen</button>
+                                }
+                            </div>
+                        </div>
+                        <div class="col-md-7">
+                            <div class="mb-3">
+                                <label class="form-label">Name</label>
+                                <input type="text" class="form-control" @bind="_editName" maxlength="191" />
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">Beschreibung <span class="text-muted small">(@(_editDescription?.Length ?? 0)/500)</span></label>
+                                <textarea class="form-control" rows="4" @bind="_editDescription" @bind:event="oninput" maxlength="500"></textarea>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">Meta-Titel <span class="text-muted small">(optional, SEO)</span></label>
+                                <input type="text" class="form-control" @bind="_editMetaTitle" maxlength="300" />
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">Meta-Beschreibung <span class="text-muted small">(optional, SEO)</span></label>
+                                <textarea class="form-control" rows="2" @bind="_editMetaDescription" maxlength="500"></textarea>
+                            </div>
+                        </div>
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(_editError))
+                    {
+                        <div class="alert alert-danger mt-3 mb-0">@_editError</div>
+                    }
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseEditDialog">Abbrechen</button>
+                    <button type="button" class="btn btn-primary" @onclick="SaveTag" disabled="@_isSaving">
+                        @if (_isSaving)
+                        {
+                            <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                            <span>Speichere...</span>
+                        }
+                        else
+                        {
+                            <span>In Ghost speichern</span>
+                        }
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_showPicker)
+{
+    <div class="modal show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.6); z-index: 1060;">
+        <div class="modal-dialog modal-xl modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Vorhandenes Bild wählen</h5>
+                    <button type="button" class="btn-close" @onclick="ClosePicker"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row mb-3">
+                        <div class="col-md-6">
+                            <input type="search" class="form-control" @bind="_pickerSearch" @bind:event="oninput" @bind:after="ResetPickerPaging" placeholder="Bildname oder Post-Titel..." />
+                        </div>
+                        <div class="col-md-6 small text-muted d-flex align-items-center">
+                            @if (!_isPickerLoading)
+                            {
+                                <span>@PickerImages.Count Bilder gefunden</span>
+                            }
+                        </div>
+                    </div>
+
+                    @if (_isPickerLoading)
+                    {
+                        <div class="text-center my-4">
+                            <span class="spinner-border" role="status" aria-hidden="true"></span>
+                            <div class="small text-muted mt-2">Lade Bilder aus Ghost...</div>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="row row-cols-2 row-cols-md-4 row-cols-lg-6 g-2">
+                            @foreach (var image in PickerImages.Take(_pickerVisibleCount))
+                            {
+                                <div class="col">
+                                    <div class="card h-100 @(image.Url == _editImageUrl ? "border-primary border-3" : "")" role="button" @onclick="() => PickImage(image)" title="@image.RelativePath">
+                                        <div class="bg-light d-flex align-items-center justify-content-center" style="height: 110px;">
+                                            <img src="@image.Url" alt="@image.FileName" style="max-height: 100%; max-width: 100%; object-fit: contain;" loading="lazy" />
+                                        </div>
+                                        <div class="card-body p-1">
+                                            <div class="small text-truncate">@image.FileName</div>
+                                            @if (image.UsedInPosts.Count > 0)
+                                            {
+                                                <div class="small text-muted text-truncate">@image.UsedInPosts[0].Title</div>
+                                            }
+                                            else
+                                            {
+                                                <div class="small text-warning text-truncate" title="Nur im lokalen Bildordner gefunden – liegt evtl. nicht auf dem Ghost-Server">nur lokal</div>
+                                            }
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+
+                        @if (PickerImages.Count > _pickerVisibleCount)
+                        {
+                            <div class="text-center mt-3">
+                                <button class="btn btn-outline-secondary" @onclick="() => _pickerVisibleCount += PickerPageSize">
+                                    Weitere anzeigen (@(PickerImages.Count - _pickerVisibleCount))
+                                </button>
+                            </div>
+                        }
+                    }
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="ClosePicker">Schließen</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private const int PickerPageSize = 48;
+    private const long MaxUploadSize = 20 * 1024 * 1024;
+
+    private List<GhostInstance> _instances = new();
+    private string _selectedInstanceId = "";
+    private List<GhostTag> _tags = new();
+    private string _tagSearch = "";
+    private bool _onlyWithoutImage;
+    private bool _isLoading;
+    private bool _hasLoaded;
+    private string? _errorMessage;
+    private string? _successMessage;
+
+    private GhostTag? _editingTag;
+    private string _editName = "";
+    private string? _editDescription;
+    private string? _editMetaTitle;
+    private string? _editMetaDescription;
+    private string? _editImageUrl;
+    private byte[]? _uploadBytes;
+    private string? _uploadFileName;
+    private string? _uploadPreview;
+    private string? _editError;
+    private bool _isSaving;
+
+    private bool _showPicker;
+    private bool _isPickerLoading;
+    private string _pickerSearch = "";
+    private int _pickerVisibleCount = PickerPageSize;
+    private List<GhostImage>? _selectableImages;
+    private string? _selectableImagesInstanceId;
+
+    private GhostInstance? SelectedInstance => _instances.FirstOrDefault(i => i.Id == _selectedInstanceId);
+
+    private List<GhostTag> FilteredTags => _tags
+        .Where(t => string.IsNullOrWhiteSpace(_tagSearch)
+                    || t.Name.Contains(_tagSearch.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || t.Slug.Contains(_tagSearch.Trim(), StringComparison.OrdinalIgnoreCase))
+        .Where(t => !_onlyWithoutImage || string.IsNullOrEmpty(t.FeatureImage))
+        .ToList();
+
+    private List<GhostImage> PickerImages => (_selectableImages ?? new())
+        .Where(i => string.IsNullOrWhiteSpace(_pickerSearch)
+                    || i.RelativePath.Contains(_pickerSearch.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || i.UsedInPosts.Any(p => p.Title.Contains(_pickerSearch.Trim(), StringComparison.OrdinalIgnoreCase)))
+        .ToList();
+
+    // Upload-Vorschau hat Vorrang vor der gewählten URL
+    private string? EditImagePreview => _uploadPreview ?? _editImageUrl;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _instances = ConfigService.Load().Instances;
+        _selectedInstanceId = _instances.FirstOrDefault()?.Id ?? "";
+        if (SelectedInstance != null)
+            await LoadTags();
+    }
+
+    private async Task LoadTags()
+    {
+        var instance = SelectedInstance;
+        if (instance == null)
+            return;
+
+        _isLoading = true;
+        _errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            _tags = await GhostApi.GetTagsAsync(instance);
+            _hasLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Laden der Tags");
+            _errorMessage = $"Fehler beim Laden der Tags: {ex.Message}";
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+    }
+
+    private void ShowEditDialog(GhostTag tag)
+    {
+        _editingTag = tag;
+        _editName = tag.Name;
+        _editDescription = tag.Description;
+        _editMetaTitle = tag.MetaTitle;
+        _editMetaDescription = tag.MetaDescription;
+        _editImageUrl = tag.FeatureImage;
+        ClearUpload();
+        _editError = null;
+        _successMessage = null;
+    }
+
+    private void CloseEditDialog()
+    {
+        _editingTag = null;
+        ClearUpload();
+        _editError = null;
+    }
+
+    private void ClearUpload()
+    {
+        _uploadBytes = null;
+        _uploadFileName = null;
+        _uploadPreview = null;
+    }
+
+    private void RemoveImage()
+    {
+        _editImageUrl = null;
+        ClearUpload();
+    }
+
+    private async Task OnUploadSelected(InputFileChangeEventArgs e)
+    {
+        _editError = null;
+        try
+        {
+            if (e.File.Size > MaxUploadSize)
+            {
+                _editError = $"Datei ist zu groß (max. {MaxUploadSize / 1024 / 1024} MB).";
+                return;
+            }
+
+            await using var stream = e.File.OpenReadStream(MaxUploadSize);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+
+            _uploadBytes = ms.ToArray();
+            _uploadFileName = e.File.Name;
+            _uploadPreview = $"data:{e.File.ContentType};base64,{Convert.ToBase64String(_uploadBytes)}";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Lesen der Upload-Datei");
+            _editError = $"Fehler beim Lesen der Datei: {ex.Message}";
+        }
+    }
+
+    private async Task OpenPicker()
+    {
+        var instance = SelectedInstance;
+        if (instance == null)
+            return;
+
+        _showPicker = true;
+        _pickerSearch = "";
+        _pickerVisibleCount = PickerPageSize;
+
+        if (_selectableImages != null && _selectableImagesInstanceId == instance.Id)
+            return;
+
+        _isPickerLoading = true;
+        StateHasChanged();
+
+        try
+        {
+            _selectableImages = await ImageAnalyzer.GetSelectableImagesAsync(instance);
+            _selectableImagesInstanceId = instance.Id;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Laden der Bilder für die Auswahl");
+            _editError = $"Bilder konnten nicht geladen werden: {ex.Message}";
+            _showPicker = false;
+        }
+        finally
+        {
+            _isPickerLoading = false;
+        }
+    }
+
+    private void ClosePicker() => _showPicker = false;
+
+    private void ResetPickerPaging() => _pickerVisibleCount = PickerPageSize;
+
+    private void PickImage(GhostImage image)
+    {
+        _editImageUrl = image.Url;
+        ClearUpload();
+        _showPicker = false;
+    }
+
+    private async Task SaveTag()
+    {
+        var instance = SelectedInstance;
+        if (_editingTag == null || instance == null)
+            return;
+
+        if (string.IsNullOrWhiteSpace(_editName))
+        {
+            _editError = "Der Name darf nicht leer sein.";
+            return;
+        }
+
+        _isSaving = true;
+        _editError = null;
+        StateHasChanged();
+
+        try
+        {
+            var imageUrl = _editImageUrl;
+
+            if (_uploadBytes != null && _uploadFileName != null)
+            {
+                using var uploadStream = new MemoryStream(_uploadBytes);
+                imageUrl = await GhostApi.UploadImageAsync(instance, uploadStream, _uploadFileName, $"tag:{_editingTag.Slug}");
+                if (imageUrl == null)
+                {
+                    _editError = "Das Bild konnte nicht zu Ghost hochgeladen werden (Details im Log).";
+                    return;
+                }
+                // Neues Bild steht ab jetzt auch in der Auswahl zur Verfügung
+                _selectableImages = null;
+            }
+
+            var updated = await GhostApi.UpdateTagAsync(instance, new GhostTag
+            {
+                Id = _editingTag.Id,
+                Name = _editName.Trim(),
+                Description = _editDescription,
+                FeatureImage = imageUrl,
+                MetaTitle = _editMetaTitle,
+                MetaDescription = _editMetaDescription
+            });
+
+            if (updated == null)
+            {
+                _editError = "Tag konnte nicht gespeichert werden (Details im Log).";
+                return;
+            }
+
+            updated.PostCount = _editingTag.PostCount;
+            _tags[_tags.IndexOf(_editingTag)] = updated;
+            _successMessage = $"Tag \"{updated.Name}\" gespeichert.";
+            CloseEditDialog();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Speichern des Tags");
+            _editError = $"Fehler beim Speichern: {ex.Message}";
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private static string Truncate(string text, int length) =>
+        text.Length <= length ? text : text[..length].TrimEnd() + "…";
+}

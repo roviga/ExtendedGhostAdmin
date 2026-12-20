@@ -1,0 +1,434 @@
+@page "/social"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@using ExtendedGhostAdmin.Data
+@inject GhostConfigService ConfigService
+@inject SocialDraftService Drafts
+@inject SocialSettingsService SettingsService
+@inject SocialWatcher Watcher
+@inject TravelMapSettingsService MapSettings
+@inject IJSRuntime JS
+@inject ILogger<SocialPosts> Logger
+
+<PageTitle>Social Posts</PageTitle>
+
+<HelpButton Title="Social Posts"><SocialPostsHelp /></HelpButton>
+<h1>Social Posts</h1>
+<p class="text-muted">
+    Für neue Beiträge entwirft die KI aus der ReiseMap (@MapSettings.Load().Provider) je einen Post für Bluesky und Mastodon.
+    Nichts geht von selbst hinaus: Du prüfst den Text, änderst ihn bei Bedarf und sendest ihn von Hand. Geschützte Bereiche
+    und Beiträge nur für Mitglieder bleiben außen vor.
+</p>
+
+@if (_instances.Count == 0)
+{
+    <div class="alert alert-warning">Keine Ghost-Instanzen konfiguriert. Bitte zuerst unter <a href="settings">Einstellungen</a> eine Instanz anlegen.</div>
+}
+else
+{
+    <div class="d-flex flex-wrap gap-2 align-items-end mb-3">
+        <div>
+            <label class="form-label">Blog</label>
+            <select class="form-select" style="min-width:220px" @bind="_instanceId" @bind:after="LoadAsync" disabled="@_busy">
+                @foreach (var instance in _instances)
+                {
+                    <option value="@instance.Id">@instance.Name</option>
+                }
+            </select>
+        </div>
+        <button class="btn btn-primary" @onclick="CheckNowAsync" disabled="@(_busy || !_account.Watch)" title="@(_account.Watch ? "" : "Zuerst unter „Konten & Überwachung“ einschalten")">Jetzt prüfen</button>
+        <button class="btn btn-outline-secondary" @onclick="ToggleOlderAsync" disabled="@_busy">Älteren Beitrag wählen</button>
+        <button class="btn btn-outline-secondary" @onclick="() => _showSettings = !_showSettings">Konten &amp; Überwachung</button>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    @if (!string.IsNullOrEmpty(_message))
+    {
+        <div class="alert alert-success">@_message</div>
+    }
+    @if (_busyText != null)
+    {
+        <p class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span> @_busyText</p>
+    }
+
+    @if (_showSettings)
+    {
+        <div class="card mb-3">
+            <div class="card-header">Konten &amp; Überwachung für @Instance?.Name</div>
+            <div class="card-body">
+                <div class="form-check mb-1">
+                    <input class="form-check-input" type="checkbox" id="watch" @bind="_account.Watch" />
+                    <label class="form-check-label" for="watch">Neue Beiträge dieses Blogs automatisch als Entwurf anlegen</label>
+                </div>
+                <p class="small text-muted">
+                    @if (_account.WatchSince is { } since && _account.Watch)
+                    {
+                        <text>Gilt für Beiträge, die nach dem @since.ToLocalTime().ToString("dd.MM.yyyy HH:mm") veröffentlicht wurden. </text>
+                    }
+                    else
+                    {
+                        <text>Gilt ab dem Einschalten – der vorhandene Bestand löst keine KI-Kosten aus. </text>
+                    }
+                    Geprüft wird alle @_settings.CheckMinutes Minuten.
+                </p>
+
+                <div class="row g-3">
+                    <div class="col-lg-6">
+                        <h6>Bluesky</h6>
+                        <label class="form-label">Handle</label>
+                        <input class="form-control mb-2" @bind="_account.BlueskyHandle" placeholder="name.bsky.social" autocomplete="off" />
+                        <label class="form-label">App-Passwort</label>
+                        <input class="form-control" type="password" @bind="_blueskyPassword" placeholder="@(_account.BlueskyAppPassword.Length > 0 ? "gespeichert – leer lassen, um es zu behalten" : "Bluesky → Einstellungen → App-Passwörter")" autocomplete="new-password" />
+                    </div>
+                    <div class="col-lg-6">
+                        <h6>Mastodon</h6>
+                        <label class="form-label">Server</label>
+                        <input class="form-control mb-2" @bind="_account.MastodonServer" placeholder="mastodon.social" autocomplete="off" />
+                        <label class="form-label">Zugriffstoken</label>
+                        <input class="form-control" type="password" @bind="_mastodonToken" placeholder="@(_account.MastodonToken.Length > 0 ? "gespeichert – leer lassen, um es zu behalten" : "Einstellungen → Entwicklung → Neue Anwendung (Recht write:statuses)")" autocomplete="new-password" />
+                    </div>
+                </div>
+
+                <div class="row g-3 mt-1">
+                    <div class="col-lg-9">
+                        <label class="form-label">Zusätzliche Anweisung an die KI (für alle Blogs)</label>
+                        <textarea class="form-control" rows="2" @bind="_settings.ExtraInstructions" placeholder="z. B. Immer #Reisen verwenden"></textarea>
+                    </div>
+                    <div class="col-lg-3">
+                        <label class="form-label">Prüfen alle … Minuten</label>
+                        <input class="form-control" type="number" min="5" @bind="_settings.CheckMinutes" />
+                    </div>
+                </div>
+
+                <button class="btn btn-primary mt-3" @onclick="SaveSettings">Speichern</button>
+                <p class="small text-muted mt-2 mb-0">Ohne Konto kannst du die Texte kopieren oder im Netzwerk öffnen und dort abschicken.</p>
+            </div>
+        </div>
+    }
+
+    @if (_showOlder)
+    {
+        <div class="card mb-3">
+            <div class="card-header">Letzte öffentliche Beiträge ohne Entwurf</div>
+            @if (_older.Count == 0)
+            {
+                <div class="card-body text-muted">Keine gefunden.</div>
+            }
+            <ul class="list-group list-group-flush">
+                @foreach (var post in _older)
+                {
+                    <li class="list-group-item d-flex justify-content-between align-items-center gap-2">
+                        <span><span class="text-muted me-2">@post.PublishedAt?.ToLocalTime().ToString("dd.MM.yyyy")</span> @post.Title</span>
+                        <button class="btn btn-sm btn-outline-primary text-nowrap" disabled="@_busy" @onclick="() => CreateFromPostAsync(post)">Entwurf erstellen</button>
+                    </li>
+                }
+            </ul>
+        </div>
+    }
+
+    @if (Watcher.LastError is { } watcherError)
+    {
+        <div class="alert alert-warning">Automatische Prüfung@(Watcher.LastCheck is { } check ? $" um {check.ToLocalTime():HH:mm}" : ""): @watcherError</div>
+    }
+
+    <div class="d-flex gap-2 align-items-center mb-3">
+        <span class="badge bg-primary">@_drafts.Count(d => d.IsOpen) offen</span>
+        <div class="form-check mb-0">
+            <input class="form-check-input" type="checkbox" id="showdone" @bind="_showDone" />
+            <label class="form-check-label" for="showdone">Erledigte zeigen (@_drafts.Count(d => !d.IsOpen))</label>
+        </div>
+    </div>
+
+    @if (!VisibleDrafts.Any())
+    {
+        <p class="text-muted">
+            @(_account.Watch ? "Keine offenen Entwürfe." : "Keine offenen Entwürfe. Die Überwachung ist für diesen Blog noch aus – einschalten unter „Konten & Überwachung“.")
+        </p>
+    }
+
+    @foreach (var draft in VisibleDrafts)
+    {
+        <div class="card mb-3" @key="draft.Id">
+            <div class="card-body">
+                <div class="d-flex gap-3 mb-3">
+                    @if (!string.IsNullOrEmpty(draft.FeatureImage))
+                    {
+                        <img class="social-thumb" src="@draft.FeatureImage" alt="" loading="lazy" />
+                    }
+                    <div class="flex-grow-1" style="min-width:0">
+                        <div class="fw-semibold">
+                            <a href="@draft.PostUrl" target="_blank" rel="noopener">@draft.PostTitle</a>
+                        </div>
+                        <div class="small text-muted">
+                            @draft.PostPublishedAt?.ToLocalTime().ToString("dd.MM.yyyy HH:mm") ·
+                            <a href="@($"{Instance?.Url.TrimEnd('/')}/ghost/#/editor/post/{draft.PostId}")" target="_blank" rel="noopener">in Ghost bearbeiten</a>
+                        </div>
+                    </div>
+                    <div class="text-nowrap">
+                        @if (draft.BlueskySentAt == null || draft.MastodonSentAt == null)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@_busy" @onclick="() => RegenerateAsync(draft)">Neu erzeugen</button>
+                        }
+                        @if (draft.IsOpen)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@_busy" @onclick="() => SetDoneAsync(draft, true)">Erledigt</button>
+                        }
+                        else if (draft.Done)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@_busy" @onclick="() => SetDoneAsync(draft, false)">Wieder öffnen</button>
+                        }
+                    </div>
+                </div>
+                <div class="row g-3">
+                    <div class="col-lg-6">@NetworkColumn((draft, SocialDraftService.Bluesky))</div>
+                    <div class="col-lg-6">@NetworkColumn((draft, SocialDraftService.Mastodon))</div>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private List<GhostInstance> _instances = new();
+    private string _instanceId = "";
+    private SocialSettings _settings = new();
+    private SocialAccount _account = new();
+    private string _blueskyPassword = "", _mastodonToken = "";
+    private List<SocialDraft> _drafts = new();
+    private List<GhostPost> _older = new();
+    private bool _showSettings, _showOlder, _showDone, _busy;
+    private string? _busyText, _error, _message;
+    private (int Id, string Network)? _confirm;
+
+    private GhostInstance? Instance => _instances.FirstOrDefault(i => i.Id == _instanceId);
+    private IEnumerable<SocialDraft> VisibleDrafts => _drafts.Where(d => d.IsOpen || _showDone);
+
+    private static string TextOf(SocialDraft draft, string network) =>
+        network == SocialDraftService.Bluesky ? draft.BlueskyText : draft.MastodonText;
+
+    private static bool IsSent(SocialDraft draft, string network) =>
+        (network == SocialDraftService.Bluesky ? draft.BlueskySentAt : draft.MastodonSentAt) != null;
+
+    private bool HasAccount(string network) =>
+        network == SocialDraftService.Bluesky ? _account.HasBluesky : _account.HasMastodon;
+
+    private static int LengthOf(string text, string network) =>
+        network == SocialDraftService.Bluesky ? SocialPublishService.BlueskyLength(text) : SocialPublishService.MastodonLength(text);
+
+    private static int LimitOf(string network) =>
+        network == SocialDraftService.Bluesky ? SocialPublishService.BlueskyLimit : SocialPublishService.MastodonLimit;
+
+    // Fenster zum Verfassen im Netzwerk, Text vorausgefüllt. Bluesky bekommt den Link dort in den Text, die Karte entsteht nur beim Senden aus der App
+    private string? ComposeUrl(SocialDraft draft, string network)
+    {
+        if (network == SocialDraftService.Bluesky)
+            return "https://bsky.app/intent/compose?text=" + Uri.EscapeDataString($"{draft.BlueskyText}\n\n{draft.PostUrl}");
+        return _account.MastodonServer.Length > 0
+            ? $"{SocialPublishService.NormalizeServer(_account.MastodonServer)}/share?text={Uri.EscapeDataString(draft.MastodonText)}"
+            : null;
+    }
+
+    private RenderFragment<(SocialDraft Draft, string Network)> NetworkColumn => context => __builder =>
+    {
+        var (draft, network) = context;
+        string text = TextOf(draft, network);
+        bool sent = IsSent(draft, network);
+        int length = LengthOf(text, network), limit = LimitOf(network);
+        string? sentUrl = network == SocialDraftService.Bluesky ? draft.BlueskyUrl : draft.MastodonUrl;
+        <div class="d-flex justify-content-between align-items-center mb-1">
+            <span class="fw-semibold">@network</span>
+            @if (sent)
+            {
+                <span class="badge bg-success">gesendet</span>
+            }
+            else
+            {
+                <span class="small @(length > limit ? "text-danger fw-semibold" : "text-muted")">@length / @limit</span>
+            }
+        </div>
+        <textarea class="form-control mb-2" rows="6" readonly="@sent" value="@text"
+                  @onchange="e => SaveTextAsync(draft, network, e.Value?.ToString() ?? string.Empty)"></textarea>
+        @if (sent)
+        {
+            @if (!string.IsNullOrEmpty(sentUrl))
+            {
+                <a class="small" href="@sentUrl" target="_blank" rel="noopener">Post ansehen</a>
+            }
+        }
+        else if (_confirm == (draft.Id, network))
+        {
+            <span class="small me-1">Wirklich öffentlich an @network senden?</span>
+            <button class="btn btn-sm btn-success" disabled="@_busy" @onclick="() => SendAsync(draft, network)">Ja, jetzt senden</button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="() => _confirm = null">Abbrechen</button>
+        }
+        else
+        {
+            <div class="d-flex flex-wrap gap-1">
+                <button class="btn btn-sm btn-primary" disabled="@(_busy || !HasAccount(network) || length > limit || text.Trim().Length == 0)"
+                        title="@(HasAccount(network) ? "" : "Kein Konto eingetragen")" @onclick="() => _confirm = (draft.Id, network)">An @network senden …</button>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="() => CopyAsync(text)">Kopieren</button>
+                @if (ComposeUrl(draft, network) is { } composeUrl)
+                {
+                    <a class="btn btn-sm btn-outline-secondary" href="@composeUrl" target="_blank" rel="noopener noreferrer">In @network öffnen <span class="bi bi-box-arrow-up-right" aria-hidden="true"></span></a>
+                }
+                <button class="btn btn-sm btn-outline-secondary" disabled="@_busy" @onclick="() => MarkSentAsync(draft, network)">Als gesendet markieren</button>
+            </div>
+        }
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _instances = ConfigService.Load().Instances;
+        _instanceId = _instances.FirstOrDefault()?.Id ?? "";
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _settings = SettingsService.Load();
+        _account = _settings.AccountOf(_instanceId);
+        _blueskyPassword = _mastodonToken = "";
+        _older = new();
+        _showOlder = false;
+        _confirm = null;
+        _drafts = await Drafts.GetDraftsAsync(_instanceId);
+    }
+
+    private async Task RunAsync(string busyText, Func<Task> action)
+    {
+        _busy = true;
+        _busyText = busyText;
+        _error = _message = null;
+        StateHasChanged();
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Social Posts: {Action} fehlgeschlagen", busyText);
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            _busyText = null;
+            _confirm = null;
+        }
+    }
+
+    private async Task CheckNowAsync()
+    {
+        if (Instance is not { } instance) return;
+        await RunAsync("Suche neue Beiträge …", async () =>
+        {
+            int created = await Drafts.CheckNewPostsAsync(instance);
+            _message = created > 0 ? $"{created} neue Entwürfe angelegt." : "Keine neuen Beiträge.";
+            _drafts = await Drafts.GetDraftsAsync(_instanceId);
+        });
+    }
+
+    private async Task ToggleOlderAsync()
+    {
+        if (Instance is not { } instance) return;
+        _showOlder = !_showOlder;
+        if (_showOlder)
+            await RunAsync("Lade Beiträge …", async () => _older = await Drafts.GetRecentWithoutDraftAsync(instance));
+    }
+
+    private async Task CreateFromPostAsync(GhostPost post)
+    {
+        if (Instance is not { } instance) return;
+        await RunAsync("KI schreibt die Posts …", async () =>
+        {
+            await Drafts.CreateDraftAsync(instance, post);
+            _older.Remove(post);
+            _drafts = await Drafts.GetDraftsAsync(_instanceId);
+        });
+    }
+
+    private async Task RegenerateAsync(SocialDraft draft)
+    {
+        if (Instance is not { } instance) return;
+        await RunAsync("KI schreibt die Posts …", async () =>
+        {
+            await Drafts.RegenerateAsync(instance, draft.Id);
+            _drafts = await Drafts.GetDraftsAsync(_instanceId);
+        });
+    }
+
+    private async Task SaveTextAsync(SocialDraft draft, string network, string text)
+    {
+        if (network == SocialDraftService.Bluesky) draft.BlueskyText = text;
+        else draft.MastodonText = text;
+        await Drafts.SaveTextAsync(draft.Id, network, text);
+    }
+
+    private async Task SendAsync(SocialDraft draft, string network)
+    {
+        await RunAsync($"Sende an {network} …", async () =>
+        {
+            await Drafts.SendAsync(draft.Id, network);
+            _message = $"An {network} gesendet: {draft.PostTitle}";
+            _drafts = await Drafts.GetDraftsAsync(_instanceId);
+        });
+    }
+
+    private async Task MarkSentAsync(SocialDraft draft, string network)
+    {
+        await RunAsync("Speichere …", async () =>
+        {
+            await Drafts.MarkSentAsync(draft.Id, network);
+            _drafts = await Drafts.GetDraftsAsync(_instanceId);
+        });
+    }
+
+    private async Task SetDoneAsync(SocialDraft draft, bool done)
+    {
+        await RunAsync("Speichere …", async () =>
+        {
+            await Drafts.SetDoneAsync(draft.Id, done);
+            _drafts = await Drafts.GetDraftsAsync(_instanceId);
+        });
+    }
+
+    private async Task CopyAsync(string text)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            _message = "Text kopiert.";
+            _error = null;
+        }
+        catch (JSException)
+        {
+            _error = "Kopieren hat nicht geklappt – bitte den Text von Hand markieren.";
+        }
+    }
+
+    private void SaveSettings()
+    {
+        _error = null;
+        var settings = SettingsService.Load();
+        settings.ExtraInstructions = _settings.ExtraInstructions.Trim();
+        settings.CheckMinutes = Math.Max(5, _settings.CheckMinutes);
+
+        var account = _account;
+        account.BlueskyHandle = account.BlueskyHandle.Trim().TrimStart('@');
+        account.MastodonServer = account.MastodonServer.Trim();
+        if (_blueskyPassword.Trim().Length > 0) account.BlueskyAppPassword = _blueskyPassword.Trim();
+        if (_mastodonToken.Trim().Length > 0) account.MastodonToken = _mastodonToken.Trim();
+        // Ab jetzt zählt als neu, was danach erscheint – der Bestand soll keine Entwürfe auslösen
+        if (account.Watch && !settings.AccountOf(_instanceId).Watch) account.WatchSince = DateTime.UtcNow;
+
+        settings.Blogs[_instanceId] = account;
+        SettingsService.Save(settings);
+        _settings = settings;
+        _account = settings.AccountOf(_instanceId);
+        _blueskyPassword = _mastodonToken = "";
+        _message = "Gespeichert.";
+    }
+}

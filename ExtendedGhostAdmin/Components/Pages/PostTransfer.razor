@@ -1,0 +1,435 @@
+@page "/post-transfer"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@implements IDisposable
+@inject GhostConfigService ConfigService
+@inject PostTransferService Transfer
+@inject ILogger<PostTransfer> Logger
+
+<PageTitle>Posts übertragen</PageTitle>
+
+<HelpButton Title="Posts übertragen"><PostTransferHelp /></HelpButton>
+<h1>Posts übertragen</h1>
+<p class="text-muted">
+    Beiträge oder Seiten von einer Ghost-Instanz in eine andere kopieren oder verschieben – mit Bildern, Videos und Dateien,
+    Tags, Autoren (per E-Mail zugeordnet), SEO- und Social-Feldern sowie den Orten der ReiseMap.
+    Es wird <strong>kein Newsletter</strong> verschickt. Kommentare und Statistiken bleiben in der Quelle.
+</p>
+
+@if (_instances.Count < 2)
+{
+    <div class="alert alert-warning">
+        Dafür werden mindestens zwei Ghost-Instanzen gebraucht. Bitte unter <a href="settings">Einstellungen</a> anlegen.
+    </div>
+}
+else
+{
+    <div class="row g-3 mb-3 align-items-end">
+        <div class="col-md-3">
+            <label class="form-label">Von (Quelle)</label>
+            <select class="form-select" @bind="_sourceId" @bind:after="ResetList" disabled="@_running">
+                @foreach (var instance in _instances)
+                {
+                    <option value="@instance.Id">@instance.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-3">
+            <label class="form-label">Nach (Ziel)</label>
+            <select class="form-select" @bind="_targetId" @bind:after="ResetList" disabled="@_running">
+                @foreach (var instance in _instances)
+                {
+                    <option value="@instance.Id">@instance.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Art</label>
+            <select class="form-select" @bind="_resource" @bind:after="ResetList" disabled="@_running">
+                <option value="posts">Beiträge</option>
+                <option value="pages">Seiten</option>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <button class="btn btn-primary w-100" @onclick="LoadAsync" disabled="@(_loading || _running || SameInstance)">
+                @if (_loading)
+                {
+                    <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                    <span>Lade...</span>
+                }
+                else
+                {
+                    <span>Laden</span>
+                }
+            </button>
+        </div>
+    </div>
+
+    @if (SameInstance)
+    {
+        <div class="alert alert-info">Quelle und Ziel sind dieselbe Instanz – bitte ein anderes Ziel wählen.</div>
+    }
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+
+    @if (_candidates != null)
+    {
+        <div class="card mb-3">
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label fw-semibold">Vorgang</label>
+                        <div class="form-check">
+                            <input class="form-check-input" type="radio" id="modeCopy" name="mode" checked="@(!_options.Move)" @onchange="() => _options.Move = false" disabled="@_running" />
+                            <label class="form-check-label" for="modeCopy">Kopieren – Original bleibt in @Source?.Name</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="radio" id="modeMove" name="mode" checked="@_options.Move" @onchange="() => _options.Move = true" disabled="@_running" />
+                            <label class="form-check-label" for="modeMove">Verschieben – Original wird danach in @Source?.Name gelöscht</label>
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label fw-semibold">Wenn der Slug im Ziel schon existiert</label>
+                        <select class="form-select" @bind="_options.Conflict" disabled="@_running">
+                            <option value="@TransferConflict.Skip">Überspringen</option>
+                            <option value="@TransferConflict.Overwrite">Im Ziel überschreiben</option>
+                            <option value="@TransferConflict.NewSlug">Zusätzlich anlegen (Slug mit -2)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label fw-semibold">Status im Ziel</label>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="asDraft" @bind="_options.AsDraft" disabled="@_running" />
+                            <label class="form-check-label" for="asDraft">Als Entwurf anlegen (sonst Status der Quelle)</label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="row g-2 mb-2 align-items-center">
+            <div class="col-md-4">
+                <input type="search" class="form-control" placeholder="Titel oder Slug..." @bind="_search" @bind:event="oninput" />
+            </div>
+            <div class="col-md-3">
+                <select class="form-select" @bind="_statusFilter">
+                    <option value="">Alle Status</option>
+                    <option value="published">Veröffentlicht</option>
+                    <option value="draft">Entwurf</option>
+                    <option value="scheduled">Geplant</option>
+                    <option value="sent">Nur E-Mail</option>
+                </select>
+            </div>
+            <div class="col-md-5 text-md-end">
+                <span class="text-muted small me-2">@Filtered.Count von @_candidates.Count angezeigt, <strong>@_selected.Count</strong> gewählt</span>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="SelectAllFiltered" disabled="@_running">Angezeigte wählen</button>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="() => _selected.Clear()" disabled="@_running">Keine</button>
+            </div>
+        </div>
+
+        <div class="table-responsive transfer-list mb-3">
+            <table class="table table-sm table-hover align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th style="width:2rem"></th>
+                        <th>Titel</th>
+                        <th>Status</th>
+                        <th>Datum</th>
+                        <th>Im Ziel</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in Filtered)
+                    {
+                        <tr @key="item.Id">
+                            <td>
+                                <input class="form-check-input" type="checkbox" checked="@_selected.Contains(item.Id)" disabled="@_running"
+                                       @onchange="e => Toggle(item.Id, e.Value is true)" />
+                            </td>
+                            <td>
+                                <div>@item.Title</div>
+                                <div class="small text-muted">
+                                    @item.Slug
+                                    @if (!string.IsNullOrEmpty(item.Url))
+                                    {
+                                        <a href="@item.Url" target="_blank" rel="noopener" class="ms-1" title="In der Quelle öffnen">↗</a>
+                                    }
+                                </div>
+                            </td>
+                            <td><span class="badge @StatusBadge(item.Status)">@StatusText(item.Status)</span></td>
+                            <td class="small">@item.PublishedAt?.ToLocalTime().ToString("dd.MM.yyyy")</td>
+                            <td>
+                                @if (item.ExistsInTarget)
+                                {
+                                    <span class="badge bg-warning text-dark" title="Ein Eintrag mit diesem Slug existiert im Ziel">vorhanden</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        @if (!_confirm)
+        {
+            <button class="btn @(_options.Move ? "btn-danger" : "btn-success")" @onclick="() => _confirm = true" disabled="@(_running || _selected.Count == 0)">
+                @_selected.Count @(_options.Move ? "verschieben" : "kopieren") …
+            </button>
+        }
+        else
+        {
+            <div class="alert @(_options.Move ? "alert-danger" : "alert-info")">
+                <p class="mb-2">
+                    <strong>@_selected.Count @(_resource == "pages" ? "Seite(n)" : "Beitrag/Beiträge")</strong>
+                    von <strong>@Source?.Name</strong> nach <strong>@Target?.Name</strong> @(_options.Move ? "verschieben" : "kopieren")?
+                    Status im Ziel: @(_options.AsDraft ? "Entwurf" : "wie in der Quelle").
+                    Vorhandene Slugs: @ConflictText.
+                </p>
+                @if (_options.Move)
+                {
+                    <p class="mb-2">
+                        Die Originale werden in <strong>@Source?.Name endgültig gelöscht</strong> (jeweils erst, nachdem der Eintrag im Ziel angelegt ist).
+                        Ihre Adressen funktionieren danach nicht mehr – Kommentare des Originals gehen verloren.
+                    </p>
+                }
+                @if (_options.Conflict == TransferConflict.Overwrite && SelectedExistingCount > 0)
+                {
+                    <p class="mb-2">@SelectedExistingCount Eintrag/Einträge im Ziel werden überschrieben.</p>
+                }
+                <button class="btn btn-sm @(_options.Move ? "btn-danger" : "btn-success")" @onclick="RunAsync">Ja, @(_options.Move ? "verschieben" : "kopieren")</button>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="() => _confirm = false">Abbrechen</button>
+            </div>
+        }
+    }
+
+    @if (_running || _log.Count > 0)
+    {
+        <div class="card mt-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>
+                    @if (_running)
+                    {
+                        <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                    }
+                    Ablauf
+                </span>
+                @if (_running)
+                {
+                    <button class="btn btn-sm btn-outline-danger" @onclick="Cancel">Nach dem aktuellen Eintrag abbrechen</button>
+                }
+            </div>
+            <pre class="card-body transfer-log mb-0">@string.Join("\n", _log)</pre>
+        </div>
+    }
+
+    @if (_results != null)
+    {
+        <div class="card mt-3">
+            <div class="card-header">
+                Ergebnis:
+                @foreach (var group in _results.GroupBy(r => r.Outcome))
+                {
+                    <span class="badge @OutcomeBadge(group.Key) ms-1">@group.Count() @OutcomeText(group.Key)</span>
+                }
+            </div>
+            <ul class="list-group list-group-flush">
+                @foreach (var result in _results)
+                {
+                    <li class="list-group-item">
+                        <span class="badge @OutcomeBadge(result.Outcome) me-1">@OutcomeText(result.Outcome)</span>
+                        <strong>@result.Title</strong>
+                        <span class="text-muted">– @result.Message</span>
+                        @if (!string.IsNullOrEmpty(result.TargetUrl))
+                        {
+                            <a href="@result.TargetUrl" target="_blank" rel="noopener" class="ms-1">im Ziel öffnen ↗</a>
+                        }
+                        @if (result.AssetsCopied > 0)
+                        {
+                            <span class="small text-muted ms-1">(@result.AssetsCopied Dateien kopiert)</span>
+                        }
+                        @foreach (var warning in result.Warnings)
+                        {
+                            <div class="small text-warning-emphasis">⚠ @warning</div>
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    }
+}
+
+<style>
+    .transfer-list { max-height: 55vh; overflow-y: auto; border: 1px solid var(--bs-border-color); border-radius: .375rem; }
+    .transfer-list thead th { position: sticky; top: 0; z-index: 1; }
+    .transfer-log { max-height: 40vh; overflow-y: auto; white-space: pre-wrap; font-size: .85rem; }
+</style>
+
+@code {
+    private List<GhostInstance> _instances = new();
+    private string _sourceId = "";
+    private string _targetId = "";
+    private string _resource = "posts";
+    private List<TransferCandidate>? _candidates;
+    private readonly HashSet<string> _selected = new();
+    private string _search = "";
+    private string _statusFilter = "";
+    private readonly TransferOptions _options = new();
+    private bool _loading;
+    private bool _running;
+    private bool _confirm;
+    private string? _error;
+    private readonly List<string> _log = new();
+    private List<TransferResult>? _results;
+    private CancellationTokenSource? _cancel;
+
+    private GhostInstance? Source => _instances.FirstOrDefault(i => i.Id == _sourceId);
+    private GhostInstance? Target => _instances.FirstOrDefault(i => i.Id == _targetId);
+    private bool SameInstance => _sourceId == _targetId;
+
+    private List<TransferCandidate> Filtered => (_candidates ?? new())
+        .Where(c => string.IsNullOrWhiteSpace(_search)
+                    || c.Title.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || c.Slug.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase))
+        .Where(c => _statusFilter.Length == 0 || c.Status == _statusFilter)
+        .ToList();
+
+    private int SelectedExistingCount => (_candidates ?? new()).Count(c => c.ExistsInTarget && _selected.Contains(c.Id));
+
+    private string ConflictText => _options.Conflict switch
+    {
+        TransferConflict.Overwrite => "überschreiben",
+        TransferConflict.NewSlug => "zusätzlich anlegen",
+        _ => "überspringen"
+    };
+
+    protected override void OnInitialized()
+    {
+        _instances = ConfigService.Load().Instances;
+        _sourceId = _instances.FirstOrDefault()?.Id ?? "";
+        _targetId = _instances.Skip(1).FirstOrDefault()?.Id ?? _sourceId;
+    }
+
+    private void ResetList()
+    {
+        _candidates = null;
+        _selected.Clear();
+        _confirm = false;
+        _error = null;
+    }
+
+    private async Task LoadAsync()
+    {
+        if (Source == null || Target == null || SameInstance) return;
+        _loading = true;
+        _error = null;
+        _confirm = false;
+        try
+        {
+            _candidates = await Transfer.LoadCandidatesAsync(Source, Target, _resource);
+            _selected.RemoveWhere(id => _candidates.All(c => c.Id != id));
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Laden der Quell-Einträge fehlgeschlagen");
+            _error = $"Laden fehlgeschlagen: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void Toggle(string id, bool selected)
+    {
+        if (selected) _selected.Add(id); else _selected.Remove(id);
+        _confirm = false;
+    }
+
+    private void SelectAllFiltered()
+    {
+        foreach (var c in Filtered) _selected.Add(c.Id);
+    }
+
+    private async Task RunAsync()
+    {
+        if (Source == null || Target == null || _candidates == null) return;
+        _confirm = false;
+        _running = true;
+        _error = null;
+        _results = null;
+        _log.Clear();
+        _cancel = new CancellationTokenSource();
+
+        // In der Reihenfolge der Liste übertragen
+        var ids = _candidates.Where(c => _selected.Contains(c.Id)).Select(c => c.Id).ToList();
+        _log.Add($"{(_options.Move ? "Verschiebe" : "Kopiere")} {ids.Count} Einträge von {Source.Name} nach {Target.Name} …");
+        try
+        {
+            _results = await Transfer.TransferAsync(Source, Target, ids, _options, line =>
+            {
+                _log.Add(line);
+                _ = InvokeAsync(StateHasChanged);
+            }, _cancel.Token);
+            _log.Add("Fertig.");
+        }
+        catch (OperationCanceledException)
+        {
+            _log.Add("Abgebrochen.");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Übertragung fehlgeschlagen");
+            _error = ex.Message;
+        }
+        finally
+        {
+            _running = false;
+            _cancel.Dispose();
+            _cancel = null;
+        }
+
+        // Liste neu laden: Verschobene verschwinden, "im Ziel" aktualisiert sich
+        _selected.Clear();
+        await LoadAsync();
+    }
+
+    private void Cancel() => _cancel?.Cancel();
+
+    private static string StatusText(string status) => status switch
+    {
+        "published" => "veröffentlicht",
+        "draft" => "Entwurf",
+        "scheduled" => "geplant",
+        "sent" => "nur E-Mail",
+        _ => status
+    };
+
+    private static string StatusBadge(string status) => status switch
+    {
+        "published" => "bg-success",
+        "draft" => "bg-secondary",
+        "scheduled" => "bg-info text-dark",
+        _ => "bg-light text-dark"
+    };
+
+    private static string OutcomeText(TransferOutcome outcome) => outcome switch
+    {
+        TransferOutcome.Moved => "verschoben",
+        TransferOutcome.Copied => "kopiert",
+        TransferOutcome.Overwritten => "überschrieben",
+        TransferOutcome.Skipped => "übersprungen",
+        _ => "fehlgeschlagen"
+    };
+
+    private static string OutcomeBadge(TransferOutcome outcome) => outcome switch
+    {
+        TransferOutcome.Moved or TransferOutcome.Copied or TransferOutcome.Overwritten => "bg-success",
+        TransferOutcome.Skipped => "bg-secondary",
+        _ => "bg-danger"
+    };
+
+    public void Dispose() => _cancel?.Cancel();
+}

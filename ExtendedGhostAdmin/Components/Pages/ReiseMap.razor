@@ -1,0 +1,983 @@
+@page "/reisemap"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@using ExtendedGhostAdmin.Data
+@implements IAsyncDisposable
+@inject GhostConfigService ConfigService
+@inject GhostApiService GhostApi
+@inject TravelMapService TravelMap
+@inject TravelMapSettingsService SettingsService
+@inject LocationAiService Ai
+@inject GeocodingService Geocoding
+@inject IJSRuntime JS
+@inject ILogger<ReiseMap> Logger
+
+<PageTitle>ReiseMap</PageTitle>
+
+<HelpButton Title="ReiseMap"><ReiseMapHelp /></HelpButton>
+<h1>ReiseMapGenerator</h1>
+<p class="text-muted">
+    Orte der Beiträge per KI vorschlagen lassen, prüfen und als OpenStreetMap-Karte auf einer eigenen Ghost-Seite veröffentlichen.
+</p>
+
+@if (_instances.Count == 0)
+{
+    <div class="alert alert-warning">Keine Ghost-Instanzen konfiguriert. Bitte zuerst unter <a href="settings">Einstellungen</a> eine Instanz anlegen.</div>
+    return;
+}
+
+<ul class="nav nav-tabs mb-3">
+    <li class="nav-item"><button class="nav-link @(_tab == "posts" ? "active" : "")" @onclick='() => { _tab = "posts"; RefreshMap(); }'>Beiträge &amp; Orte</button></li>
+    <li class="nav-item"><button class="nav-link @(_tab == "settings" ? "active" : "")" @onclick="ShowSettings">KI &amp; Karte</button></li>
+</ul>
+
+@if (_error != null)
+{
+    <div class="alert alert-danger alert-dismissible">@_error <button type="button" class="btn-close" @onclick="() => _error = null"></button></div>
+}
+@if (_message != null)
+{
+    <div class="alert alert-success alert-dismissible">
+        @_message
+        @if (_pageUrl != null) { <a href="@_pageUrl" target="_blank" rel="noopener" class="ms-1">Seite öffnen</a> }
+        <button type="button" class="btn-close" @onclick="() => { _message = null; _pageUrl = null; }"></button>
+    </div>
+}
+
+@if (_tab == "settings")
+{
+    <div class="row">
+        <div class="col-lg-6">
+            <div class="card mb-3">
+                <div class="card-header"><strong>KI für die Ortsbestimmung</strong></div>
+                <div class="card-body">
+                    <div class="mb-3">
+                        <div class="form-check form-check-inline">
+                            <input class="form-check-input" type="radio" id="provClaude" name="provider" checked="@(_settings.Provider == TravelMapSettings.ProviderClaude)" @onchange="() => _settings.Provider = TravelMapSettings.ProviderClaude" />
+                            <label class="form-check-label" for="provClaude">Claude (Anthropic)</label>
+                        </div>
+                        <div class="form-check form-check-inline">
+                            <input class="form-check-input" type="radio" id="provOllama" name="provider" checked="@(_settings.Provider == TravelMapSettings.ProviderOllama)" @onchange="() => _settings.Provider = TravelMapSettings.ProviderOllama" />
+                            <label class="form-check-label" for="provOllama">Ollama Cloud</label>
+                        </div>
+                    </div>
+
+                    @if (_settings.Provider == TravelMapSettings.ProviderClaude)
+                    {
+                        <div class="mb-3">
+                            <label class="form-label">Claude API-Schlüssel <span class="text-muted small">(@(_hasClaudeKey ? "gesetzt – leer lassen, um ihn zu behalten" : "noch nicht gesetzt"))</span></label>
+                            <input type="password" class="form-control" @bind="_claudeKeyInput" autocomplete="off" placeholder="sk-ant-…" />
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Modell</label>
+                            <input type="text" class="form-control" @bind="_settings.ClaudeModel" list="claudeModels" />
+                            <datalist id="claudeModels">
+                                <option value="claude-opus-5-5"></option>
+                                <option value="claude-sonnet-5-5"></option>
+                                <option value="claude-haiku-5-5"></option>
+                            </datalist>
+                            <div class="form-text">Standard: claude-opus-5-5. Lehnt das Modell eine Anfrage ab, antwortet automatisch ein passendes anderes Modell (Server-Fallback).</div>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="mb-3">
+                            <label class="form-label">Adresse</label>
+                            <input type="url" class="form-control" @bind="_settings.OllamaBaseUrl" placeholder="https://ollama.com" />
+                            <div class="form-text">Ollama Cloud: https://ollama.com – ein lokales Ollama (z. B. http://localhost:11434) geht auch.</div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Ollama API-Schlüssel <span class="text-muted small">(@(_hasOllamaKey ? "gesetzt – leer lassen, um ihn zu behalten" : "noch nicht gesetzt"))</span></label>
+                            <input type="password" class="form-control" @bind="_ollamaKeyInput" autocomplete="off" />
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Modell</label>
+                            <div class="input-group">
+                                <input type="text" class="form-control" @bind="_settings.OllamaModel" list="ollamaModels" placeholder="z. B. gpt-oss:120b" />
+                                <button class="btn btn-outline-secondary" @onclick="LoadOllamaModels" disabled="@_busy">Modelle laden</button>
+                            </div>
+                            <datalist id="ollamaModels">
+                                @foreach (var model in _ollamaModels) { <option value="@model"></option> }
+                            </datalist>
+                            @if (_ollamaModels.Count > 0) { <div class="form-text">@_ollamaModels.Count Modelle verfügbar – Auswahl über das Eingabefeld.</div> }
+                        </div>
+                    }
+
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="checkbox" id="useGeo" @bind="_settings.UseGeocoding" />
+                        <label class="form-check-label" for="useGeo">Koordinaten der KI über OpenStreetMap (Nominatim) genau nachschlagen</label>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Kontakt-E-Mail für Nominatim <span class="text-muted small">(optional, laut Nutzungsrichtlinie erwünscht)</span></label>
+                        <input type="email" class="form-control" @bind="_settings.GeocodingEmail" />
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-6">
+            <div class="card mb-3">
+                <div class="card-header"><strong>Kartenseite in Ghost</strong></div>
+                <div class="card-body">
+                    <div class="mb-3">
+                        <label class="form-label">Titel der Seite</label>
+                        <input type="text" class="form-control" @bind="_settings.MapPageTitle" />
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Slug (Adresse)</label>
+                        <input type="text" class="form-control" @bind="_settings.MapPageSlug" />
+                        <div class="form-text">Die Karte erscheint unter <code>@(SelectedInstance?.Url.TrimEnd('/'))/@(_settings.MapPageSlug)/</code></div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Einleitungstext <span class="text-muted small">(optional, über der Karte)</span></label>
+                        <textarea class="form-control" rows="3" @bind="_settings.MapIntro"></textarea>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Höhe der Karte (Pixel)</label>
+                        <input type="number" class="form-control" min="250" max="1500" @bind="_settings.MapHeight" />
+                    </div>
+                    <div class="form-text">
+                        Eine neue Seite wird als <strong>Entwurf</strong> angelegt – in Ghost prüfen und veröffentlichen. Danach aktualisiert
+                        „Karte veröffentlichen“ nur noch den Inhalt; der Status bleibt.
+                    </div>
+                </div>
+            </div>
+            <button class="btn btn-primary" @onclick="SaveSettings">Einstellungen speichern</button>
+            <span class="form-text ms-2">Gespeichert in <code>travel-map-settings.json</code> (enthält die Schlüssel, nicht in Git).</span>
+        </div>
+    </div>
+}
+else
+{
+    <div class="row g-2 align-items-end mb-3">
+        <div class="col-md-2">
+            <label class="form-label">Ghost-Instanz</label>
+            <select class="form-select" @bind="_selectedInstanceId" @bind:after="LoadAsync">
+                @foreach (var instance in _instances) { <option value="@instance.Id">@instance.Name</option> }
+            </select>
+        </div>
+        <div class="col-md-3">
+            <label class="form-label">Suche</label>
+            <input type="search" class="form-control" @bind="_search" @bind:event="oninput" placeholder="Titel oder Ort …" />
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Anzeige</label>
+            <select class="form-select" @bind="_filter">
+                <option value="all">Alle Beiträge</option>
+                <option value="none">Ohne Ort</option>
+                <option value="suggested">Mit offenen Vorschlägen</option>
+                <option value="confirmed">Mit bestätigtem Ort</option>
+            </select>
+        </div>
+        <div class="col-md-5 d-flex gap-2 flex-wrap">
+            <button class="btn btn-outline-secondary" @onclick="LoadAsync" disabled="@(_busy || _batchRunning)">Neu laden</button>
+            <button class="btn btn-outline-primary" @onclick="() => AskBatch(PostsWithoutLocation)" disabled="@(_busy || _batchRunning || PostsWithoutLocation.Count == 0)">
+                KI für alle ohne Ort (@PostsWithoutLocation.Count)
+            </button>
+            <button class="btn btn-success" @onclick="() => _confirmPublish = true" disabled="@(_busy || _batchRunning || ConfirmedCount == 0)">
+                Karte veröffentlichen (@ConfirmedCount)
+            </button>
+        </div>
+    </div>
+
+    @if (_confirmBatch)
+    {
+        <div class="alert alert-info d-flex align-items-center gap-2 flex-wrap">
+            <span>@_batchPosts.Count Beiträge per KI (@_settings.Provider) analysieren? Jeder Beitrag ist eine KI-Anfrage. Die Ergebnisse werden als Vorschläge gespeichert.</span>
+            <button class="btn btn-sm btn-primary" @onclick="RunBatchAsync">Starten</button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="() => _confirmBatch = false">Abbrechen</button>
+        </div>
+    }
+    @if (_batchRunning)
+    {
+        <div class="alert alert-secondary d-flex align-items-center gap-2">
+            <span class="spinner-border spinner-border-sm"></span>
+            <span>KI analysiert: @_batchDone von @_batchTotal – @_batchCurrent</span>
+            <button class="btn btn-sm btn-outline-danger ms-auto" @onclick="() => _batchCts?.Cancel()">Abbrechen</button>
+        </div>
+    }
+    @if (_confirmPublish)
+    {
+        <div class="alert alert-info d-flex align-items-center gap-2 flex-wrap">
+            <span>
+                Karte mit @ConfirmedCount bestätigten Orten auf der Ghost-Seite „@_settings.MapPageTitle“ (/@_settings.MapPageSlug/) speichern?
+                Gibt es die Seite noch nicht, wird sie als Entwurf angelegt; sonst wird ihr Inhalt ersetzt.
+            </span>
+            <button class="btn btn-sm btn-success" @onclick="PublishAsync">Speichern</button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="() => _confirmPublish = false">Abbrechen</button>
+        </div>
+    }
+
+    <div class="row g-3">
+        <div class="col-lg-5">
+            <div class="card">
+                <div class="card-header">
+                    <div class="d-flex justify-content-between">
+                        <strong>Beiträge</strong>
+                        <span class="text-muted small">@VisiblePosts.Count von @_posts.Count</span>
+                    </div>
+                    <div class="d-flex flex-wrap gap-1 align-items-center mt-2">
+                        <button class="btn btn-sm btn-outline-secondary" @onclick="CheckVisible" disabled="@(VisiblePosts.Count == 0)">Alle sichtbaren</button>
+                        <button class="btn btn-sm btn-outline-secondary" @onclick="() => _checked.Clear()" disabled="@(_checked.Count == 0)">Keine</button>
+                        <span class="small text-muted me-1">@CheckedPosts.Count gewählt</span>
+                        @if (CheckedPosts.Count > 0)
+                        {
+                            <button class="btn btn-sm btn-outline-primary" @onclick="() => AskBatch(CheckedPosts)" disabled="@(_busy || _batchRunning)">KI für Auswahl</button>
+                            <button class="btn btn-sm btn-outline-success" @onclick="ConfirmCheckedAsync" disabled="@(_busy || _batchRunning || CheckedSuggestionCount == 0)">Vorschläge bestätigen (@CheckedSuggestionCount)</button>
+                        }
+                    </div>
+                </div>
+                <div class="list-group list-group-flush reisemap-list">
+                    @if (_loading)
+                    {
+                        <div class="list-group-item text-muted"><span class="spinner-border spinner-border-sm me-2"></span>Lade Beiträge …</div>
+                    }
+                    @foreach (var post in VisiblePosts)
+                    {
+                        var locations = LocationsOf(post.Id);
+                        int confirmed = locations.Count(l => l.IsConfirmed), suggested = locations.Count - confirmed;
+                        <div class="list-group-item list-group-item-action d-flex gap-2 align-items-start @(post.Id == _selectedPost?.Id ? "active" : "")" @key="post.Id">
+                            <input class="form-check-input mt-1 flex-shrink-0" type="checkbox" title="Für Sammelaktionen auswählen"
+                                   checked="@_checked.Contains(post.Id)" @onchange="e => ToggleChecked(post.Id, e.Value is true)" />
+                            <div class="flex-grow-1" style="min-width:0;cursor:pointer" @onclick="() => SelectPost(post)">
+                            <div class="d-flex justify-content-between gap-2">
+                                <span class="text-truncate" title="@post.Title">@post.Title</span>
+                                <span class="text-nowrap">
+                                    @if (confirmed > 0) { <span class="badge bg-success">@confirmed</span> }
+                                    @if (suggested > 0) { <span class="badge bg-warning text-dark ms-1">@suggested ?</span> }
+                                    @if (locations.Count == 0) { <span class="badge bg-light text-muted">–</span> }
+                                </span>
+                            </div>
+                            <small class="@(post.Id == _selectedPost?.Id ? "" : "text-muted")">
+                                @((post.PublishedAt ?? post.CreatedAt)?.ToString("dd.MM.yyyy"))
+                                @if (locations.Count > 0) { <span> · @string.Join(", ", locations.Select(l => l.PlaceName).Take(3))</span> }
+                            </small>
+                            </div>
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-7">
+            <div class="card mb-3">
+                <div id="reisemap-map" class="reisemap-map"></div>
+                <div class="card-footer small text-muted">
+                    <span class="reisemap-dot" style="background:#198754"></span> bestätigt
+                    <span class="reisemap-dot ms-2" style="background:#fd7e14"></span> Vorschlag
+                    <span class="reisemap-dot ms-2" style="background:#6c757d"></span> andere Beiträge
+                    <span class="ms-2">· Marker anklicken zum Bearbeiten, ziehen zum Verschieben.</span>
+                    @if (_selectedPost != null) { <span>Klick in die freie Karte setzt die Position (neuer Ort oder „📍“-Zeile).</span> }
+                </div>
+            </div>
+
+            @if (SelectedMarker is { } marker)
+            {
+                bool changed = IsChanged(marker);
+                <div class="card mb-3 border-primary">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <strong>Marker bearbeiten</strong>
+                        <span class="small">
+                            @if (changed) { <span class="badge bg-warning text-dark">nicht gespeichert</span> }
+                            <span class="badge @(marker.IsConfirmed ? "bg-success" : "bg-warning text-dark") ms-1">@(marker.IsConfirmed ? "bestätigt" : "Vorschlag")</span>
+                        </span>
+                    </div>
+                    <div class="card-body">
+                        <div class="row g-2 align-items-end">
+                            <div class="col-md-6">
+                                <label class="form-label small mb-1">Text (Ortsname)</label>
+                                <input class="form-control form-control-sm" @bind="marker.PlaceName" @bind:event="oninput" />
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label small mb-1">Breite</label>
+                                <input type="number" step="any" class="form-control form-control-sm" @bind="marker.Latitude" @bind:after="() => RefreshMap()" />
+                            </div>
+                            <div class="col-md-3">
+                                <label class="form-label small mb-1">Länge</label>
+                                <input type="number" step="any" class="form-control form-control-sm" @bind="marker.Longitude" @bind:after="() => RefreshMap()" />
+                            </div>
+                        </div>
+                        <div class="small text-muted mt-1">Zum Verschieben den Marker in der Karte ziehen. Gehört zu: @(_selectedPost?.Title)</div>
+                        <div class="d-flex gap-2 flex-wrap mt-2">
+                            <button class="btn btn-sm btn-primary" @onclick="() => SaveMarkerAsync(marker)" disabled="@(!changed)">Speichern</button>
+                            @if (!marker.IsConfirmed)
+                            {
+                                <button class="btn btn-sm btn-success" @onclick="() => SaveRowAsync(marker, confirm: true)">Bestätigen</button>
+                            }
+                            <button class="btn btn-sm btn-outline-secondary" @onclick="DiscardMarker" disabled="@(!changed)">Verwerfen</button>
+                            @if (_confirmDeleteMarker)
+                            {
+                                <span class="ms-auto small align-self-center">„@marker.PlaceName“ wirklich löschen?</span>
+                                <button class="btn btn-sm btn-danger" @onclick="() => DeleteMarkerAsync(marker)">Ja, löschen</button>
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => _confirmDeleteMarker = false">Nein</button>
+                            }
+                            else
+                            {
+                                <button class="btn btn-sm btn-outline-danger ms-auto" @onclick="() => _confirmDeleteMarker = true">Löschen</button>
+                            }
+                            <button class="btn btn-sm btn-link" @onclick="() => { _markerId = null; _confirmDeleteMarker = false; _confirmDeleteAll = false; RefreshMap(); }">Schließen</button>
+                        </div>
+                        @if (_rows.Count > 1)
+                        {
+                            <div class="d-flex gap-2 flex-wrap align-items-center border-top pt-2 mt-2">
+                                @if (_confirmDeleteAll)
+                                {
+                                    <span class="small">Alle @_rows.Count Marker von „@(_selectedPost?.Title)“ löschen – auch bestätigte?</span>
+                                    <button class="btn btn-sm btn-danger" @onclick="DeleteAllOfPostAsync">Ja, alle löschen</button>
+                                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => _confirmDeleteAll = false">Nein</button>
+                                }
+                                else
+                                {
+                                    <button class="btn btn-sm btn-outline-danger" @onclick="() => { _confirmDeleteAll = true; _confirmDeleteMarker = false; }">Alle Marker dieses Beitrags löschen (@_rows.Count)</button>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+
+            @if (_selectedPost is { } selected)
+            {
+                <div class="card">
+                    <div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">
+                        <div>
+                            <strong>@selected.Title</strong>
+                            @if (!string.IsNullOrEmpty(selected.Url)) { <a href="@selected.Url" target="_blank" rel="noopener" class="ms-2 small">Beitrag ansehen</a> }
+                        </div>
+                        <button class="btn btn-sm btn-primary" @onclick="SuggestAsync" disabled="@(_busy || _batchRunning)">
+                            @if (_busy) { <span class="spinner-border spinner-border-sm me-1"></span> }
+                            Orte per KI vorschlagen
+                        </button>
+                    </div>
+                    <div class="card-body">
+                        @if (_rows.Count == 0)
+                        {
+                            <p class="text-muted">Noch keine Orte. „Orte per KI vorschlagen“ oder unten selbst eintragen.</p>
+                        }
+                        else
+                        {
+                            <table class="table table-sm align-middle">
+                                <thead><tr><th>Ort</th><th style="width:7.5rem">Breite</th><th style="width:7.5rem">Länge</th><th>Herkunft</th><th></th></tr></thead>
+                                <tbody>
+                                    @foreach (var row in _rows)
+                                    {
+                                        <tr class="@(row.Id == _markerId ? "table-primary" : row.IsConfirmed ? "" : "table-warning")" @onclick="() => { _markerId = row.Id; _confirmDeleteMarker = false; RefreshMap(); }">
+                                            <td>
+                                                <input class="form-control form-control-sm" @bind="row.PlaceName" />
+                                                @if (!string.IsNullOrEmpty(row.Reason)) { <div class="small text-muted mt-1">@row.Reason</div> }
+                                            </td>
+                                            <td><input type="number" step="any" class="form-control form-control-sm" @bind="row.Latitude" /></td>
+                                            <td><input type="number" step="any" class="form-control form-control-sm" @bind="row.Longitude" /></td>
+                                            <td class="small">
+                                                @row.Source
+                                                @if (row.Confidence is double c) { <div class="text-muted">KI: @((c * 100).ToString("0")) %</div> }
+                                            </td>
+                                            <td class="text-nowrap text-end">
+                                                <button class="btn btn-sm @(_pickRowId == row.Id ? "btn-primary" : "btn-outline-secondary")" title="Position per Klick in die Karte setzen" @onclick="() => _pickRowId = _pickRowId == row.Id ? null : row.Id">📍</button>
+                                                @if (row.IsConfirmed)
+                                                {
+                                                    <button class="btn btn-sm btn-outline-primary" @onclick="() => SaveRowAsync(row, confirm: true)">Speichern</button>
+                                                }
+                                                else
+                                                {
+                                                    <button class="btn btn-sm btn-success" @onclick="() => SaveRowAsync(row, confirm: true)">Bestätigen</button>
+                                                }
+                                                <button class="btn btn-sm btn-outline-danger" @onclick="() => DeleteRowAsync(row)">Löschen</button>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                            @if (_rows.Any(r => !r.IsConfirmed))
+                            {
+                                <button class="btn btn-sm btn-outline-success mb-3" @onclick="ConfirmAllAsync">Alle Vorschläge bestätigen</button>
+                            }
+                        }
+
+                        @if (_aiSearched.Contains(selected.Id) || _rows.Any(r => r.Source is TravelMapService.SourceAi or TravelMapService.SourceOsm))
+                        {
+                            <div class="border rounded p-2 mb-3 bg-body-tertiary">
+                                <label class="form-label small mb-1" for="ai-hint">Zusatzinfo für die KI-Suche</label>
+                                <textarea id="ai-hint" class="form-control form-control-sm" rows="2" @bind="_aiHint" @bind:event="oninput"
+                                          placeholder="z. B. „Paphos liegt auf Zypern“, „Nur die Wanderung, nicht die Anreise über Wien“ oder „Es fehlt der Caledonia-Wasserfall“"></textarea>
+                                <div class="d-flex gap-2 align-items-center mt-2 flex-wrap">
+                                    <button class="btn btn-sm btn-primary" @onclick="SuggestAsync" disabled="@(_busy || _batchRunning || string.IsNullOrWhiteSpace(_aiHint))">
+                                        @if (_busy) { <span class="spinner-border spinner-border-sm me-1"></span> }
+                                        Suche mit Zusatzinfo neu starten
+                                    </button>
+                                    <span class="small text-muted">Ersetzt die offenen Vorschläge; bestätigte Orte bleiben.</span>
+                                </div>
+                            </div>
+                        }
+
+                        <h6 class="mt-2">Ort selbst eintragen</h6>
+                        <div class="row g-2 align-items-end">
+                            <div class="col-md-5">
+                                <div class="input-group input-group-sm">
+                                    <input class="form-control" @bind="_newName" @bind:event="oninput" placeholder="Ortsname" />
+                                    <button class="btn btn-outline-secondary" @onclick="SearchPlaceAsync" disabled="@(string.IsNullOrWhiteSpace(_newName))">In OSM suchen</button>
+                                </div>
+                            </div>
+                            <div class="col-md-2"><input type="number" step="any" class="form-control form-control-sm" @bind="_newLat" placeholder="Breite" /></div>
+                            <div class="col-md-2"><input type="number" step="any" class="form-control form-control-sm" @bind="_newLon" placeholder="Länge" /></div>
+                            <div class="col-md-3"><button class="btn btn-sm btn-primary w-100" @onclick="AddManualAsync" disabled="@(string.IsNullOrWhiteSpace(_newName) || _newLat == null || _newLon == null)">Hinzufügen</button></div>
+                        </div>
+                        @if (_searchResults.Count > 0)
+                        {
+                            <div class="list-group mt-2 small">
+                                @foreach (var hit in _searchResults)
+                                {
+                                    <button class="list-group-item list-group-item-action" @onclick="() => PickSearchResult(hit)">@hit.DisplayName</button>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+            else
+            {
+                <p class="text-muted">Links einen Beitrag wählen, um seine Orte zu sehen und zu bearbeiten.</p>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    private List<GhostInstance> _instances = new();
+    private string _selectedInstanceId = "";
+    // Für Sammelaktionen angehakte Beiträge
+    private readonly HashSet<string> _checked = new();
+    private List<GhostPost> _batchPosts = new();
+    private string _tab = "posts";
+    private List<GhostPost> _posts = new();
+    private List<PostLocation> _locations = new();
+    private GhostPost? _selectedPost;
+    private List<PostLocation> _rows = new();
+    private string _search = "";
+    private string _filter = "all";
+    private bool _loading, _busy;
+    private string? _error, _message, _pageUrl;
+
+    private bool _confirmBatch, _confirmPublish, _batchRunning;
+    private int _batchDone, _batchTotal;
+    private string _batchCurrent = "";
+    private CancellationTokenSource? _batchCts;
+
+    private int? _pickRowId;
+    private string _newName = "";
+    private double? _newLat, _newLon;
+    private List<GeocodeResult> _searchResults = new();
+
+    private TravelMapSettings _settings = new();
+    private string _claudeKeyInput = "", _ollamaKeyInput = "";
+    private bool _hasClaudeKey, _hasOllamaKey;
+    private List<string> _ollamaModels = new();
+
+    private DotNetObjectReference<ReiseMap>? _selfRef;
+    private IJSObjectReference? _mapModule;
+    private bool _mapDirty = true;
+
+    private GhostInstance? SelectedInstance => _instances.FirstOrDefault(i => i.Id == _selectedInstanceId);
+
+    private List<GhostPost> CheckedPosts => _posts.Where(p => _checked.Contains(p.Id)).ToList();
+
+    private int CheckedSuggestionCount => _locations.Count(l => !l.IsConfirmed && _checked.Contains(l.PostId));
+
+    private List<PostLocation> LocationsOf(string postId) => _locations.Where(l => l.PostId == postId).OrderBy(l => l.SortOrder).ToList();
+
+    private int ConfirmedCount => _locations.Count(l => l.IsConfirmed);
+
+    private List<GhostPost> PostsWithoutLocation => _posts.Where(p => _locations.All(l => l.PostId != p.Id)).ToList();
+
+    private List<GhostPost> VisiblePosts => _posts
+        .Where(p => _filter switch
+        {
+            "none" => _locations.All(l => l.PostId != p.Id),
+            "suggested" => _locations.Any(l => l.PostId == p.Id && !l.IsConfirmed),
+            "confirmed" => _locations.Any(l => l.PostId == p.Id && l.IsConfirmed),
+            _ => true
+        })
+        .Where(p => _search.Length == 0
+                    || p.Title.Contains(_search, StringComparison.OrdinalIgnoreCase)
+                    || _locations.Any(l => l.PostId == p.Id && l.PlaceName.Contains(_search, StringComparison.OrdinalIgnoreCase)))
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _instances = ConfigService.Load().Instances;
+        _selectedInstanceId = _instances.FirstOrDefault()?.Id ?? "";
+        LoadSettingsForm();
+        if (SelectedInstance != null) await LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_tab != "posts" || !_mapDirty) return;
+        _mapDirty = false;
+        try
+        {
+            _mapModule ??= await JS.InvokeAsync<IJSObjectReference>("import", AppVersion.Url("./js/reisemap.js"));
+            _selfRef ??= DotNetObjectReference.Create(this);
+            bool fit = _fitMap;
+            _fitMap = false;
+            await _mapModule.InvokeVoidAsync("render", "reisemap-map", MapPoints(), _selfRef, fit);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            Logger.LogWarning("Vorschau-Karte: {Message}", ex.Message);
+        }
+    }
+
+    // Punkte für die Vorschau-Karte: der gewählte Beitrag hervorgehoben, die anderen bestätigten Orte klein.
+    // Alle gespeicherten Orte lassen sich anklicken und verschieben (id), der neue Ort hat die id 0.
+    private List<object> MapPoints()
+    {
+        var points = new List<object>();
+        foreach (var location in _locations.Where(l => l.PostId != _selectedPost?.Id))
+        {
+            if (_selectedPost != null && !location.IsConfirmed) continue;
+            string kind = _selectedPost != null ? "other" : location.IsConfirmed ? "confirmed" : "suggestion";
+            points.Add(new { id = location.Id, lat = location.Latitude, lng = location.Longitude, label = $"{location.PlaceName} – {location.PostTitle}", kind, selected = false, draggable = true });
+        }
+        foreach (var row in _rows)
+            points.Add(new { id = row.Id, lat = row.Latitude, lng = row.Longitude, label = row.PlaceName,
+                kind = _pickRowId == row.Id ? "picked" : row.IsConfirmed ? "confirmed" : "suggestion", selected = _markerId == row.Id, draggable = true });
+        if (_newLat is double lat && _newLon is double lon)
+            points.Add(new { id = 0, lat, lng = lon, label = string.IsNullOrWhiteSpace(_newName) ? "neuer Ort" : _newName, kind = "picked", selected = false, draggable = true });
+        return points;
+    }
+
+    private void RefreshMap(bool fit = false)
+    {
+        _mapDirty = true;
+        _fitMap |= fit;
+    }
+
+    // ---- Marker in der Karte bearbeiten ----
+
+    // Angeklickter/verschobener Ort (Zeile in _rows) und die Lösch-Rückfrage dazu
+    private int? _markerId;
+    private bool _confirmDeleteMarker, _confirmDeleteAll;
+    // Zusatzinfo zur KI-Suche des gewählten Beitrags, und für welche Beiträge die KI in dieser Sitzung gesucht hat
+    private string _aiHint = "", _hintPostId = "";
+    private readonly HashSet<string> _aiSearched = new();
+    private bool _fitMap = true;
+
+    private PostLocation? SelectedMarker => _rows.FirstOrDefault(r => r.Id == _markerId);
+
+    // Ist die Bearbeitung noch nicht gespeichert? (Vergleich mit dem geladenen Stand)
+    private bool IsChanged(PostLocation row) => _locations.FirstOrDefault(l => l.Id == row.Id) is not { } saved
+        || saved.PlaceName != row.PlaceName
+        || Math.Abs(saved.Latitude - row.Latitude) > 1e-7
+        || Math.Abs(saved.Longitude - row.Longitude) > 1e-7;
+
+    // Gehört der Marker zu einem anderen Beitrag, diesen Beitrag öffnen – ohne den Kartenausschnitt zu ändern
+    private PostLocation? SelectMarker(int id)
+    {
+        var location = _locations.FirstOrDefault(l => l.Id == id);
+        if (location == null) return null;
+        if (_selectedPost?.Id != location.PostId && _posts.FirstOrDefault(p => p.Id == location.PostId) is { } post)
+        {
+            SelectPost(post, fit: false);
+        }
+        _markerId = id;
+        _confirmDeleteMarker = false;
+        return _rows.FirstOrDefault(r => r.Id == id);
+    }
+
+    [JSInvokable]
+    public Task OnMarkerClick(int id) => InvokeAsync(() =>
+    {
+        if (id == 0) return;
+        SelectMarker(id);
+        RefreshMap();
+        StateHasChanged();
+    });
+
+    [JSInvokable]
+    public Task OnMarkerMoved(int id, double lat, double lng) => InvokeAsync(() =>
+    {
+        lat = Math.Round(lat, 6);
+        lng = Math.Round(lng, 6);
+        if (id == 0)
+        {
+            (_newLat, _newLon) = (lat, lng);
+        }
+        else if (SelectMarker(id) is { } row)
+        {
+            (row.Latitude, row.Longitude) = (lat, lng);
+        }
+        RefreshMap();
+        StateHasChanged();
+    });
+
+    private async Task SaveMarkerAsync(PostLocation row)
+    {
+        await SaveRowAsync(row, confirm: false);
+        _markerId = row.Id;
+    }
+
+    private async Task DeleteMarkerAsync(PostLocation row)
+    {
+        _confirmDeleteMarker = false;
+        _markerId = null;
+        await DeleteRowAsync(row);
+    }
+
+    private async Task DeleteAllOfPostAsync()
+    {
+        if (_selectedPost == null) return;
+        _confirmDeleteAll = _confirmDeleteMarker = false;
+        _markerId = null;
+        int count = await TravelMap.DeleteAllOfPostAsync(_selectedInstanceId, _selectedPost.Id);
+        _message = $"{count} Marker von „{_selectedPost.Title}“ gelöscht.";
+        await AfterChangeAsync();
+    }
+
+    private void DiscardMarker()
+    {
+        _confirmDeleteMarker = false;
+        LoadRows();
+        RefreshMap();
+    }
+
+    // ---- Laden und Auswahl ----
+
+    // ---- Beiträge anhaken ----
+
+    private void ToggleChecked(string postId, bool isChecked)
+    {
+        if (isChecked) _checked.Add(postId); else _checked.Remove(postId);
+    }
+
+    private void CheckVisible()
+    {
+        foreach (var post in VisiblePosts) _checked.Add(post.Id);
+    }
+
+    private void AskBatch(List<GhostPost> posts)
+    {
+        _batchPosts = posts;
+        _confirmBatch = posts.Count > 0;
+    }
+
+    private async Task ConfirmCheckedAsync()
+    {
+        foreach (var location in _locations.Where(l => !l.IsConfirmed && _checked.Contains(l.PostId)).ToList())
+        {
+            location.IsConfirmed = true;
+            await TravelMap.UpdateAsync(location);
+        }
+        _message = "Vorschläge der gewählten Beiträge bestätigt.";
+        await AfterChangeAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var instance = SelectedInstance;
+        if (instance == null) return;
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+        try
+        {
+            _posts = (await GhostApi.GetPostsAsync(instance)).OrderByDescending(p => p.PublishedAt ?? p.CreatedAt).ToList();
+            await TravelMap.RefreshPostDataAsync(instance.Id, _posts);
+            // Nach einem Wechsel der Instanz bleiben keine Häkchen fremder Beiträge stehen
+            _checked.IntersectWith(_posts.Select(p => p.Id));
+            await ReloadLocationsAsync();
+            if (_selectedPost != null) _selectedPost = _posts.FirstOrDefault(p => p.Id == _selectedPost.Id);
+            LoadRows();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "ReiseMap: Laden fehlgeschlagen");
+            _error = $"Beiträge konnten nicht geladen werden: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+            RefreshMap(fit: true);
+        }
+    }
+
+    private async Task ReloadLocationsAsync() => _locations = await TravelMap.GetLocationsAsync(_selectedInstanceId);
+
+    private void SelectPost(GhostPost post) => SelectPost(post, fit: true);
+
+    private void SelectPost(GhostPost post, bool fit)
+    {
+        _selectedPost = post;
+        _pickRowId = null;
+        _markerId = null;
+        _confirmDeleteMarker = _confirmDeleteAll = false;
+        if (post.Id != _hintPostId) { _aiHint = ""; _hintPostId = post.Id; }
+        _newName = "";
+        _newLat = _newLon = null;
+        _searchResults = new();
+        LoadRows();
+        RefreshMap(fit);
+    }
+
+    // Bearbeitbare Kopien der Orte des gewählten Beitrags
+    private void LoadRows() => _rows = _selectedPost == null ? new() : LocationsOf(_selectedPost.Id).Select(l => new PostLocation
+    {
+        Id = l.Id, GhostInstanceId = l.GhostInstanceId, PostId = l.PostId, PlaceName = l.PlaceName, Country = l.Country,
+        Latitude = l.Latitude, Longitude = l.Longitude, Source = l.Source, Confidence = l.Confidence, Reason = l.Reason,
+        IsConfirmed = l.IsConfirmed, SortOrder = l.SortOrder
+    }).ToList();
+
+    [JSInvokable]
+    public Task OnMapClick(double lat, double lng) => InvokeAsync(() =>
+    {
+        if (_selectedPost == null) return;
+        lat = Math.Round(lat, 6);
+        lng = Math.Round(lng, 6);
+        var row = _rows.FirstOrDefault(r => r.Id == _pickRowId);
+        if (row != null) (row.Latitude, row.Longitude) = (lat, lng);
+        else (_newLat, _newLon) = (lat, lng);
+        RefreshMap();
+        StateHasChanged();
+    });
+
+    // ---- KI ----
+
+    private async Task SuggestAsync()
+    {
+        if (_selectedPost == null || SelectedInstance == null) return;
+        _busy = true;
+        _error = _message = null;
+        _pageUrl = null;
+        StateHasChanged();
+        try
+        {
+            var created = await TravelMap.SuggestAsync(SelectedInstance, _selectedPost, hint: _aiHint);
+            _aiSearched.Add(_selectedPost.Id);
+            _message = created.Count == 0
+                ? "Die KI hat keinen (neuen) Ort im Beitrag gefunden."
+                : $"{created.Count} Ort(e) vorgeschlagen – bitte prüfen und bestätigen.";
+            await ReloadLocationsAsync();
+            LoadRows();
+            RefreshMap(fit: true);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "ReiseMap: KI-Vorschlag fehlgeschlagen");
+            _error = $"KI-Vorschlag fehlgeschlagen: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+            RefreshMap();
+        }
+    }
+
+    private async Task RunBatchAsync()
+    {
+        if (SelectedInstance is not { } instance) return;
+        _confirmBatch = false;
+        var posts = _batchPosts;
+        _batchRunning = true;
+        _batchDone = 0;
+        _batchTotal = posts.Count;
+        _batchCts = new CancellationTokenSource();
+        _error = _message = null;
+        _pageUrl = null;
+        var failed = new List<string>();
+        int found = 0;
+
+        try
+        {
+            foreach (var post in posts)
+            {
+                _batchCts.Token.ThrowIfCancellationRequested();
+                _batchCurrent = post.Title;
+                StateHasChanged();
+                try
+                {
+                    found += (await TravelMap.SuggestAsync(instance, post, _batchCts.Token)).Count;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.LogWarning(ex, "ReiseMap: KI-Vorschlag für {Title} fehlgeschlagen", post.Title);
+                    failed.Add($"{post.Title}: {ex.Message}");
+                }
+                _batchDone++;
+                await ReloadLocationsAsync();
+                RefreshMap();
+            }
+            _message = $"{_batchDone} Beiträge analysiert, {found} Orte vorgeschlagen.";
+        }
+        catch (OperationCanceledException)
+        {
+            _message = $"Abgebrochen nach {_batchDone} von {_batchTotal} Beiträgen ({found} Orte vorgeschlagen).";
+        }
+        finally
+        {
+            _batchRunning = false;
+            if (failed.Count > 0) _error = $"Fehlgeschlagen ({failed.Count}): " + string.Join(" · ", failed.Take(5));
+            await ReloadLocationsAsync();
+            LoadRows();
+            RefreshMap();
+        }
+    }
+
+    // ---- Bearbeiten ----
+
+    private async Task SaveRowAsync(PostLocation row, bool confirm)
+    {
+        if (string.IsNullOrWhiteSpace(row.PlaceName) || row.Latitude is < -90 or > 90 || row.Longitude is < -180 or > 180)
+        {
+            _error = "Bitte Ortsname und gültige Koordinaten angeben (Breite −90…90, Länge −180…180).";
+            return;
+        }
+        row.IsConfirmed = row.IsConfirmed || confirm;
+        await TravelMap.UpdateAsync(row);
+        _pickRowId = null;
+        await AfterChangeAsync();
+    }
+
+    private async Task ConfirmAllAsync()
+    {
+        foreach (var row in _rows.Where(r => !r.IsConfirmed))
+        {
+            row.IsConfirmed = true;
+            await TravelMap.UpdateAsync(row);
+        }
+        await AfterChangeAsync();
+    }
+
+    private async Task DeleteRowAsync(PostLocation row)
+    {
+        await TravelMap.DeleteAsync(row.Id);
+        await AfterChangeAsync();
+    }
+
+    private async Task AddManualAsync()
+    {
+        if (_selectedPost == null || SelectedInstance == null || _newLat is not double lat || _newLon is not double lon) return;
+        await TravelMap.AddManualAsync(SelectedInstance, _selectedPost, _newName, lat, lon);
+        _newName = "";
+        _newLat = _newLon = null;
+        _searchResults = new();
+        await AfterChangeAsync();
+        // Den neuen Ort (mit den übrigen des Beitrags) zeigen – sonst bleibt die Karte evtl. auf der Weltansicht
+        RefreshMap(fit: true);
+    }
+
+    private async Task SearchPlaceAsync()
+    {
+        _searchResults = await Geocoding.SearchAsync(_newName, 5);
+        if (_searchResults.Count == 0) _error = $"OpenStreetMap kennt „{_newName}“ nicht – Position per Klick in die Karte setzen.";
+    }
+
+    private void PickSearchResult(GeocodeResult hit)
+    {
+        (_newLat, _newLon) = (Math.Round(hit.Latitude, 6), Math.Round(hit.Longitude, 6));
+        _searchResults = new();
+        RefreshMap();
+    }
+
+    private async Task AfterChangeAsync()
+    {
+        await ReloadLocationsAsync();
+        LoadRows();
+        RefreshMap();
+    }
+
+    // ---- Veröffentlichen ----
+
+    private async Task PublishAsync()
+    {
+        if (SelectedInstance == null) return;
+        _confirmPublish = false;
+        _busy = true;
+        _error = _message = _pageUrl = null;
+        StateHasChanged();
+        try
+        {
+            var page = await TravelMap.PublishMapAsync(SelectedInstance);
+            _message = page.Status == "published"
+                ? $"Karte mit {ConfirmedCount} Orten aktualisiert."
+                : $"Karte mit {ConfirmedCount} Orten gespeichert – die Seite ist ein Entwurf ({page.Status}); in Ghost prüfen und veröffentlichen.";
+            _pageUrl = page.Status == "published" ? page.Url : $"{SelectedInstance.Url.TrimEnd('/')}/ghost/#/editor/page/{page.Id}";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "ReiseMap: Veröffentlichen fehlgeschlagen");
+            _error = $"Karte konnte nicht gespeichert werden: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // ---- Einstellungen ----
+
+    private void ShowSettings()
+    {
+        _tab = "settings";
+        LoadSettingsForm();
+    }
+
+    private void LoadSettingsForm()
+    {
+        _settings = SettingsService.Load();
+        _hasClaudeKey = _settings.ClaudeApiKey.Length > 0;
+        _hasOllamaKey = _settings.OllamaApiKey.Length > 0;
+        _claudeKeyInput = _ollamaKeyInput = "";
+    }
+
+    // Schlüssel werden nie angezeigt; ein leeres Feld behält den gespeicherten
+    private TravelMapSettings SettingsWithKeys()
+    {
+        var stored = SettingsService.Load();
+        _settings.ClaudeApiKey = string.IsNullOrWhiteSpace(_claudeKeyInput) ? stored.ClaudeApiKey : _claudeKeyInput.Trim();
+        _settings.OllamaApiKey = string.IsNullOrWhiteSpace(_ollamaKeyInput) ? stored.OllamaApiKey : _ollamaKeyInput.Trim();
+        return _settings;
+    }
+
+    private void SaveSettings()
+    {
+        _settings.MapPageSlug = _settings.MapPageSlug.Trim().Trim('/').ToLowerInvariant();
+        SettingsService.Save(SettingsWithKeys());
+        LoadSettingsForm();
+        _pageUrl = null;
+        _message = "Einstellungen gespeichert.";
+        _error = null;
+    }
+
+    private async Task LoadOllamaModels()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            _ollamaModels = await Ai.GetOllamaModelsAsync(SettingsWithKeys());
+            if (_ollamaModels.Count == 0) _error = "Ollama hat keine Modelle gemeldet.";
+        }
+        catch (Exception ex)
+        {
+            _error = $"Modelle konnten nicht geladen werden: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _batchCts?.Cancel();
+        if (_mapModule != null)
+        {
+            try
+            {
+                await _mapModule.InvokeVoidAsync("dispose", "reisemap-map");
+                await _mapModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException) { }
+        }
+        _selfRef?.Dispose();
+    }
+}

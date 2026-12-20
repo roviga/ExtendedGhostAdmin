@@ -1,0 +1,21 @@
+.reisemap-map {
+    height: 420px;
+    /* Sicherheitsnetz: Kacheln nie über den Kartenrahmen hinaus (falls ein Stylesheet fehlt) */
+    position: relative;
+    overflow: hidden;
+    border-top-left-radius: var(--bs-card-inner-border-radius);
+    border-top-right-radius: var(--bs-card-inner-border-radius);
+}
+
+.reisemap-list {
+    max-height: 72vh;
+    overflow-y: auto;
+}
+
+.reisemap-dot {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    vertical-align: middle;
+}

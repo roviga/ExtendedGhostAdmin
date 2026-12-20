@@ -1,0 +1,147 @@
+<h3>Wozu?</h3>
+<p>
+    Der Themen-Plan räumt die Themen (Tags) eines Blogs in einem Durchgang auf. Das umfasst vier Arten von Änderungen:
+</p>
+<ul>
+    <li>überflüssige Themen entfernen,</li>
+    <li>doppelte zusammenführen,</li>
+    <li>Namen vereinheitlichen,</li>
+    <li>die Reihenfolge der Themen je Beitrag festlegen.</li>
+</ul>
+<p>
+    Das <strong>erste Thema</strong> eines Beitrags ist sein Hauptthema. Danach richten sich die Kennzeichnung im Theme und
+    die Reiseserie („Teil 3 von 14 · Zypern 2022“).
+</p>
+
+<h3>Ablauf in drei Schritten</h3>
+<ol>
+    <li>
+        <strong>Plan beschaffen.</strong> Dafür gibt es zwei Wege:
+        <ul>
+            <li>„Plan mit KI erstellen“: Die eingestellte KI erzeugt den Plan direkt.</li>
+            <li>Die beiden CSV-Dateien hochladen, selbst erstellt oder von einer KI außerhalb der App (siehe unten).</li>
+        </ul>
+    </li>
+    <li>
+        <strong>Vorschau prüfen.</strong> Die App vergleicht den Plan mit dem aktuellen Stand in Ghost. Jeder Beitrag bekommt einen
+        Status:
+        <ul>
+            <li><span class="badge bg-primary">bereit</span>: wird geändert.</li>
+            <li><span class="badge bg-secondary">bereits wie geplant</span>: nichts zu tun.</li>
+            <li><span class="badge bg-warning text-dark">übersprungen</span>: Der Beitrag hat sich in Ghost seit dem Plan geändert oder
+                existiert nicht mehr. Er wird nicht angefasst.</li>
+        </ul>
+    </li>
+    <li>
+        <strong>Umsetzen.</strong> Erst nach dem Häkchen „Ich habe die Vorschau geprüft“. Die Reihenfolge ist fest:
+        <ol>
+            <li>Umbenennungen.</li>
+            <li>Themen je Beitrag.</li>
+            <li>Leere Themen löschen, wenn du willst. Das wird erst nach dem Umsetzen freigeschaltet und ist endgültig.</li>
+        </ol>
+    </li>
+</ol>
+
+<h3>Was die Änderungen in Ghost bedeuten</h3>
+<ul>
+    <li><strong>Umbenennen</strong> ändert nur den Namen. Die Adresse <code>/tag/…/</code> bleibt, Links und Google-Einträge funktionieren weiter.</li>
+    <li>
+        <strong>Zusammenführen</strong> heißt, bei den betroffenen Beiträgen das alte Thema durch das bestehende Ziel zu ersetzen. Danach
+        ist das alte Thema leer und kann gelöscht werden. Nach dem Löschen führt seine Adresse ins Leere. Bei Bedarf legst du eine
+        Umleitung unter Ghost → Einstellungen → Labs → Redirects an.
+    </li>
+    <li>
+        <strong>Neue Themen</strong> legt Ghost beim Umsetzen automatisch an. Die Vorschau zeigt sie als „neues Thema: …“ an.
+    </li>
+    <li><strong>Interne Themen</strong> (beginnen mit <code>#</code>) bleiben bei jedem Beitrag erhalten. Die KI sieht sie gar nicht.</li>
+    <li>
+        Es wird nichts veröffentlicht und kein Newsletter verschickt. Geändert werden nur die Themen der Beiträge.
+    </li>
+</ul>
+
+<h3>Plan mit der eingebauten KI</h3>
+<p>
+    Verwendet wird die KI aus <a href="reisemap">ReiseMap</a> → „KI &amp; Karte“, also Claude oder Ollama. So läuft es ab:
+</p>
+<ol>
+    <li>Ghost-Instanz wählen.</li>
+    <li>Bei Bedarf Zusatzwünsche eintragen, etwa:
+        <ul>
+            <li>„Eriba Touring als eigenes Thema behalten“</li>
+            <li>„Fotokerle nicht anfassen“</li>
+            <li>„Die Asien-Reise heißt Asien 2026“</li>
+        </ul>
+    </li>
+    <li>„Plan mit KI erstellen“ klicken.</li>
+</ol>
+<p>
+    Die App lädt alle Themen mit ihrer Beitragszahl und alle Beiträge mit Datum, Titel und Themen. Das schickt sie mit dem
+    Systemprompt unten an die KI, einmal für den ganzen Blog. Bei Claude kostet das eine Anfrage. Bei einigen hundert Beiträgen
+    dauert sie ein bis drei Minuten.
+</p>
+<p>
+    Die Antwort prüft die App, bevor du sie siehst:
+</p>
+<ul>
+    <li>Umbenennungen in einen Namen, den es schon gibt, werden verworfen.</li>
+    <li>Beiträge, die es nicht gibt, werden verworfen.</li>
+    <li>Ein Beitrag ohne verbleibendes Thema bleibt unverändert.</li>
+</ul>
+<p>
+    Alles Verworfene steht unter „Hinweise“. Danach erscheint gleich die Vorschau. Beide Listen kannst du als CSV
+    herunterladen, in Excel nachbessern und wieder hochladen.
+</p>
+<p class="small text-muted">
+    Bei sehr großen Blogs (mehr als etwa 600 Beiträge) kann die Antwort zu lang werden. Dann meldet die KI „abgeschnitten“.
+    Nutze in dem Fall die externe KI oder teile den Plan in den Zusatzwünschen auf, etwa „nur Beiträge bis 2020“.
+</p>
+
+<h3>Plan mit einer KI außerhalb der App</h3>
+<ol>
+    <li>
+        „Prompt für externe KI herunterladen“ klicken. Die Textdatei enthält die Regeln, das genaue Antwortformat und die Daten
+        des Blogs.
+    </li>
+    <li>Den Inhalt in die KI deiner Wahl einfügen, zum Beispiel claude.ai. Bei großen Blogs hängst du die Datei besser an.</li>
+    <li>
+        Die KI antwortet mit einer Zusammenfassung und zwei Codeblöcken. Speichere sie als
+        <code>themen-umbenennen.csv</code> und <code>themen-aenderungen.csv</code>, in UTF-8.
+    </li>
+    <li>Beide Dateien oben hochladen und „Vorschau erstellen“ klicken.</li>
+</ol>
+
+<h3>Format der CSV-Dateien</h3>
+<p>Für beide Dateien gilt:</p>
+<ul>
+    <li>Trennzeichen ist das Semikolon, Felder stehen in Anführungszeichen. So speichert Excel sie in deutscher Einstellung.</li>
+    <li>Mehrere Themen in einem Feld trennt <code>" | "</code>.</li>
+</ul>
+<p><code>themen-umbenennen.csv</code> ist optional:</p>
+<pre>alt;neu
+"Zypern";"Zypern 2022"
+"Photobearbeitung";"Fotobearbeitung"</pre>
+<p><code>themen-aenderungen.csv</code>:</p>
+<pre>slug;titel;datum;themen_bisher;themen_neu;hauptthema_neu
+"hongkong-highlights";"Hongkong Highlights";"2026-03-28";"Unsere Reisen | Asien 2026 | Hongkong";"Asien 2026 | Hongkong | Unsere Reisen";"Asien 2026"</pre>
+<ul>
+    <li>
+        <code>themen_bisher</code> muss dem Stand beim Erstellen entsprechen. Passt der Stand in Ghost nicht mehr dazu, wird der
+        Beitrag übersprungen. So überschreibt ein alter Plan keine neueren Änderungen.
+    </li>
+    <li>In <code>themen_neu</code> stehen die Namen nach den Umbenennungen. Das erste Thema ist das Hauptthema.</li>
+    <li><code>hauptthema_neu</code> dient nur dem Lesen in Excel. Die App nimmt das erste Thema aus <code>themen_neu</code>.</li>
+</ul>
+
+<h3>Systemprompt der KI</h3>
+<p class="small text-muted">Die eingebaute KI bekommt diese Regeln. Danach folgt die Vorgabe, als JSON zu antworten.</p>
+<pre>@TagPlanAiService.Rules</pre>
+
+<h3>Tipps</h3>
+<ul>
+    <li>Vor großen Änderungen in Ghost unter Einstellungen → Labs → „Export your content“ eine Sicherung ziehen.</li>
+    <li>Ein Plan lässt sich gefahrlos mehrmals anwenden. Erledigte Beiträge erkennt die App als „bereits wie geplant“.</li>
+    <li>
+        Nach dem Aufräumen unter <a href="tags">Tags</a> Beschreibungen und Bilder der neuen Reise-Themen ergänzen. Das Theme
+        zeigt sie auf der Übersichtsseite der Reise.
+    </li>
+</ul>

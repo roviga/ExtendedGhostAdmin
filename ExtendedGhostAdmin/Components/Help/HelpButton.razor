@@ -1,0 +1,31 @@
+@* Knopf „Hilfe“ oben rechts auf einer Seite; öffnet die Hilfe als Seitenleiste, die Seite bleibt dahinter bedienbar sichtbar. *@
+
+<button type="button" class="btn btn-sm btn-outline-secondary float-end ms-2 help-button" @onclick="() => _open = true" title="Hilfe zu dieser Seite">
+    <span class="bi bi-question-circle" aria-hidden="true"></span> Hilfe
+</button>
+
+@if (_open)
+{
+    <div class="help-backdrop" @onclick="() => _open = false"></div>
+    <aside class="help-panel" role="dialog" aria-modal="true" aria-label="Hilfe: @Title" @onkeydown="OnKeyDown" tabindex="-1">
+        <div class="help-panel-header">
+            <strong><span class="bi bi-question-circle me-1" aria-hidden="true"></span>Hilfe: @Title</strong>
+            <button type="button" class="btn-close" aria-label="Hilfe schließen" @onclick="() => _open = false"></button>
+        </div>
+        <div class="help-panel-body">
+            @ChildContent
+        </div>
+    </aside>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private bool _open;
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") _open = false;
+    }
+}

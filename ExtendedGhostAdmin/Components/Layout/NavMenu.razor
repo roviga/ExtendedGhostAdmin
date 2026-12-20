@@ -1,0 +1,120 @@
+@using ExtendedGhostAdmin.Data
+@using Microsoft.EntityFrameworkCore
+@inject WpImportSettings WpImport
+@inject GhostConfigService ConfigService
+@inject AppDbContext Db
+
+<div class="gh-brand">
+    <a href="">
+        <img src="favicon.png" alt="" width="28" height="28" />
+        <span>Extended Ghost Admin</span>
+    </a>
+</div>
+
+<input type="checkbox" title="Navigation menu" class="navbar-toggler" />
+
+<div class="nav-scrollable" onclick="document.querySelector('.navbar-toggler').click()">
+    <nav>
+        <AuthorizeView>
+            <Authorized>
+                <div class="gh-nav-group">
+                    <NavLink class="nav-link" href="" Match="NavLinkMatch.All">
+                        <span class="bi bi-house-door" aria-hidden="true"></span> Startseite
+                    </NavLink>
+                    <NavLink class="nav-link" href="social">
+                        <span class="bi bi-megaphone" aria-hidden="true"></span> Social Posts
+                        @if (_openDrafts > 0)
+                        {
+                            <span class="gh-nav-count">@_openDrafts</span>
+                        }
+                    </NavLink>
+                </div>
+
+                <div class="gh-nav-title">Inhalte</div>
+                <div class="gh-nav-group">
+                    <NavLink class="nav-link" href="images">
+                        <span class="bi bi-images" aria-hidden="true"></span> Bilder
+                    </NavLink>
+                    <NavLink class="nav-link" href="tags">
+                        <span class="bi bi-tags" aria-hidden="true"></span> Tags
+                    </NavLink>
+                    <NavLink class="nav-link" href="themen-plan">
+                        <span class="bi bi-diagram-3" aria-hidden="true"></span> Themen-Plan
+                    </NavLink>
+                    <NavLink class="nav-link" href="post-categories">
+                        <span class="bi bi-folder-symlink" aria-hidden="true"></span> Kategorien zuweisen
+                    </NavLink>
+                    <NavLink class="nav-link" href="link-check">
+                        <span class="bi bi-link-45deg" aria-hidden="true"></span> Links prüfen
+                    </NavLink>
+                    <NavLink class="nav-link" href="members">
+                        <span class="bi bi-people" aria-hidden="true"></span> Mitglieder
+                    </NavLink>
+                    <NavLink class="nav-link" href="tiers">
+                        <span class="bi bi-award" aria-hidden="true"></span> Tiers
+                    </NavLink>
+                    <NavLink class="nav-link" href="post-transfer">
+                        <span class="bi bi-arrow-left-right" aria-hidden="true"></span> Posts übertragen
+                    </NavLink>
+                    <NavLink class="nav-link" href="reisemap">
+                        <span class="bi bi-geo-alt" aria-hidden="true"></span> ReiseMap
+                    </NavLink>
+                    @if (WpImport.Enabled)
+                    {
+                        <NavLink class="nav-link" href="wp-import">
+                            <span class="bi bi-wordpress" aria-hidden="true"></span> WP-Import
+                        </NavLink>
+                    }
+                </div>
+
+                @if (_instances.Count > 0)
+                {
+                    <div class="gh-nav-title">Ghost Admin</div>
+                    <div class="gh-nav-group">
+                        @foreach (var instance in _instances)
+                        {
+                            <a class="nav-link" href="@instance.AdminUrl" target="_blank" rel="noopener" title="@instance.AdminUrl">
+                                <span class="bi bi-box-arrow-up-right" aria-hidden="true"></span> <span class="text-truncate">@instance.Name</span>
+                            </a>
+                        }
+                    </div>
+                }
+
+                <div class="gh-nav-group gh-nav-bottom">
+                    <NavLink class="nav-link" href="logs">
+                        <span class="bi bi-journal-text" aria-hidden="true"></span> Logs
+                    </NavLink>
+                    <NavLink class="nav-link" href="settings">
+                        <span class="bi bi-gear" aria-hidden="true"></span> Einstellungen
+                    </NavLink>
+                    <form method="post" action="/auth/logout">
+                        <button type="submit" class="nav-link">
+                            <span class="bi bi-box-arrow-right" aria-hidden="true"></span> Abmelden
+                        </button>
+                    </form>
+                    <div style="font-size: 0.75rem; color: #888; padding: 0.25rem 1rem;">
+                        Build: @ExtendedGhostAdmin.Services.BuildInfo.Commit
+                    </div>
+                </div>
+            </Authorized>
+            <NotAuthorized>
+                <div class="gh-nav-group">
+                    <NavLink class="nav-link" href="login">
+                        <span class="bi bi-box-arrow-in-right" aria-hidden="true"></span> Anmelden
+                    </NavLink>
+                </div>
+            </NotAuthorized>
+        </AuthorizeView>
+    </nav>
+</div>
+
+@code {
+    private List<GhostInstance> _instances = new();
+    private int _openDrafts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _instances = ConfigService.Load().Instances;
+        _openDrafts = await Db.SocialDrafts.CountAsync(d => !d.Done && (d.BlueskySentAt == null || d.MastodonSentAt == null));
+    }
+}

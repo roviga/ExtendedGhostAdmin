@@ -1,0 +1,64 @@
+﻿@page "/"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inject GhostConfigService ConfigService
+@inject WpImportSettings WpImport
+
+<PageTitle>Startseite</PageTitle>
+
+<HelpButton Title="Startseite"><HomeHelp /></HelpButton>
+<h1>Extended Ghost Admin</h1>
+<p class="text-muted">Erweiterte Verwaltung deiner Ghost-Instanzen.</p>
+
+@if (_config.Instances.Count == 0)
+{
+    <div class="alert alert-warning mt-4">
+        <strong>Hinweis:</strong> Es ist noch keine Ghost-Instanz konfiguriert.
+        Bitte hinterlege unter <a href="settings">Einstellungen</a> deine Ghost-URL, den Admin API Key und den lokalen Image-Ordner.
+    </div>
+}
+else
+{
+    <h2 class="gh-section-title">Blogs</h2>
+    <div class="row g-3">
+        @foreach (var instance in _config.Instances)
+        {
+            <div class="col-md-6 col-xl-4">
+                <div class="card h-100">
+                    <div class="card-body">
+                        <h5 class="card-title">@instance.Name</h5>
+                        <p class="card-text small text-muted">
+                            @instance.Url
+                            <span class="text-truncate d-block" title="@instance.ImageFolderPath">@instance.ImageFolderPath</span>
+                        </p>
+                        <a href="@instance.AdminUrl" target="_blank" rel="noopener" class="btn btn-primary btn-sm">
+                            Ghost Admin <span class="bi bi-box-arrow-up-right" aria-hidden="true"></span>
+                        </a>
+                        <a href="images" class="btn btn-outline-secondary btn-sm">Bilder anzeigen</a>
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+}
+
+<h2 class="gh-section-title">Werkzeuge</h2>
+<div class="row g-3">
+    <div class="col-md-6 col-xl-4"><a class="gh-tool" href="social"><strong>Social Posts</strong><span>Neue Beiträge per KI für Bluesky und Mastodon vorbereiten, gesendet wird von Hand.</span></a></div>
+    <div class="col-md-6 col-xl-4"><a class="gh-tool" href="images"><strong>Bilder</strong><span>Auflisten, nach Name oder Post suchen, verwaiste Bilder und Originaldateien finden, Bilder austauschen.</span></a></div>
+    <div class="col-md-6 col-xl-4"><a class="gh-tool" href="tags"><strong>Tags</strong><span>Bild, Beschreibung und Meta-Daten setzen – mit vorhandenen oder eigenen Bildern.</span></a></div>
+    <div class="col-md-6 col-xl-4"><a class="gh-tool" href="reisemap"><strong>ReiseMap</strong><span>Orte der Beiträge per KI (Claude oder Ollama Cloud) bestimmen und als OpenStreetMap-Karte auf einer Ghost-Seite zeigen.</span></a></div>
+    @if (WpImport.Enabled)
+    {
+        <div class="col-md-6 col-xl-4"><a class="gh-tool" href="wp-import"><strong>WP-Import</strong><span>Beiträge aus WordPress abrufen, prüfen und an Ghost senden – die WordPress-Bilder bleiben dabei lokal am PC.</span></a></div>
+    }
+</div>
+
+@code {
+    private GhostConfig _config = new();
+
+    protected override void OnInitialized()
+    {
+        _config = ConfigService.Load();
+    }
+}

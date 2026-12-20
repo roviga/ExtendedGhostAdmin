@@ -1,0 +1,66 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Anthropic" Version="12.59.0" />
+    <PackageReference Include="HtmlAgilityPack" Version="1.13.0" />
+    <PackageReference Include="MetadataExtractor" Version="2.8.1" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.0" />
+    <PackageReference Include="Serilog.AspNetCore" Version="8.0.0" />
+    <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Update="wwwroot\favicon.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- Laufzeitdaten mit Zugangsdaten nicht veröffentlichen – sonst überschreibt ein Deploy die Konfiguration am Server -->
+  <ItemGroup>
+    <Content Update="ghost-instances.json;travel-map-settings.json;social-settings.json;appsettings.Development.json">
+      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="logo.jpg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="start.jpg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <!-- Leaflet wird in die Ghost-Kartenseite eingebettet (Ghost nimmt keine JS/CSS-Uploads an) -->
+  <ItemGroup>
+    <EmbeddedResource Include="wwwroot\lib\leaflet\leaflet.js;wwwroot\lib\leaflet\leaflet.css" LogicalName="leaflet/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="wwwroot\lib\leaflet\images\*.png" LogicalName="leaflet/images/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- Build-Stand: Commit-Hash aus der Umgebungsvariable GIT_SHA (Docker-Build) oder aus git (lokal) -->
+  <Target Name="ResolveBuildCommit" BeforeTargets="BeforeCompile">
+    <Exec Condition="'$(GIT_SHA)' == ''" Command="git rev-parse --short HEAD" ConsoleToMSBuild="true" ContinueOnError="true" EchoOff="true" IgnoreStandardErrorWarningFormat="true" IgnoreExitCode="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="ResolvedGitSha" />
+    </Exec>
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>BuildCommit</_Parameter1>
+        <_Parameter2>$(GIT_SHA)$(ResolvedGitSha)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
+
+  <!-- WP-Import: Kern mit den Abläufen des Konsolen-Importers (lokal oder über den Agenten am PC) -->
+  <ItemGroup>
+    <ProjectReference Include="..\WpImportCore\WpImportCore.csproj" />
+  </ItemGroup>
+
+</Project>

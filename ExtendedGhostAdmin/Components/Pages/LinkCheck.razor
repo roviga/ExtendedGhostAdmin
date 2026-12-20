@@ -1,0 +1,450 @@
+@page "/link-check"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@implements IDisposable
+@using ExtendedGhostAdmin.WpImport
+@inject GhostConfigService ConfigService
+@inject LinkCheckService Checker
+@inject LinkSearchService Search
+@inject ILogger<LinkCheck> Logger
+
+<PageTitle>Links prüfen</PageTitle>
+
+<HelpButton Title="Links prüfen"><LinkCheckHelp /></HelpButton>
+<h1>Links prüfen</h1>
+<p class="text-muted">
+    Prüft alle Links in den Beiträgen und Seiten eines Blogs. Zeigt ein Link auf einen deiner Ghost-Blogs und ist dort nicht
+    (mehr) zu finden, wird der Beitrag per Slug in <strong>allen</strong> Instanzen gesucht – etwa, weil er beim Aufteilen der
+    WordPress-Beiträge im anderen Blog gelandet ist. Für andere tote Links gibt es wie im WP-Import Archiv und Websuche.
+    „Übernehmen“ ändert den Link direkt in Ghost.
+</p>
+
+@if (_instances.Count == 0)
+{
+    <div class="alert alert-warning">Keine Ghost-Instanzen konfiguriert. Bitte zuerst unter <a href="settings">Einstellungen</a> eine Instanz anlegen.</div>
+}
+else
+{
+    <div class="row g-3 mb-3 align-items-end">
+        <div class="col-md-3">
+            <label class="form-label">Blog</label>
+            <select class="form-select" @bind="_instanceId" @bind:after="Reset" disabled="@_running">
+                @foreach (var instance in _instances)
+                {
+                    <option value="@instance.Id">@instance.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-3">
+            <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="external" @bind="_includeExternal" disabled="@_running" />
+                <label class="form-check-label" for="external">Auch externe Links prüfen</label>
+            </div>
+        </div>
+        <div class="col-md-4">
+            @if (_running)
+            {
+                <button class="btn btn-outline-danger" @onclick="Cancel">Abbrechen</button>
+            }
+            else
+            {
+                <button class="btn btn-primary" @onclick="RunAsync">Links prüfen</button>
+            }
+        </div>
+    </div>
+
+    @if (_running)
+    {
+        <div class="mb-3">
+            <div class="small text-muted mb-1">@_progress.Phase @(_progress.Total > 0 ? $"– {_progress.Done} von {_progress.Total}" : "")</div>
+            <div class="progress" style="height: 8px;">
+                <div class="progress-bar" style="width: @(_progress.Total > 0 ? 100 * _progress.Done / _progress.Total : 5)%"></div>
+            </div>
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    @if (!string.IsNullOrEmpty(_message))
+    {
+        <div class="alert alert-success">@_message</div>
+    }
+
+    @if (_selected != null)
+    {
+        @* Toter Link: Ersatz suchen, in der Vorschau ansehen und übernehmen – wie im WP-Import *@
+        <div class="card border-primary border-2 mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <strong>Toter Link – Ersatz suchen</strong>
+                <button class="btn-close" @onclick="CloseAssistant" title="Schließen"></button>
+            </div>
+            <div class="card-body">
+                <div class="mb-3 small" style="overflow-wrap:anywhere">
+                    <div><span class="text-muted d-inline-block" style="min-width:100px">Linktext</span> @(_selected.Text.Length > 0 ? _selected.Text : "(ohne Text)")</div>
+                    <div><span class="text-muted d-inline-block" style="min-width:100px">Alte Adresse</span> <a href="@_selected.Url" target="_blank" rel="noopener noreferrer">@_selected.Url</a></div>
+                    <div><span class="text-muted d-inline-block" style="min-width:100px">Problem</span> @_selected.Reason</div>
+                    <div><span class="text-muted d-inline-block" style="min-width:100px">Vorkommen</span> @string.Join(", ", _selected.Occurrences.Select(o => o.PostTitle).Distinct())</div>
+                </div>
+
+                <form class="d-flex flex-wrap gap-2 mb-3" @onsubmit="() => SearchAsync()" @onsubmit:preventDefault>
+                    <input type="search" class="form-control" style="flex:1;min-width:200px" @bind="_searchQuery" placeholder="Suchbegriff" />
+                    <button class="btn btn-outline-primary" type="submit" disabled="@_searching">Suchen</button>
+                    <a class="btn btn-outline-secondary" href="@("https://www.google.com/search?q=" + Uri.EscapeDataString(_searchQuery))" target="_blank" rel="noopener noreferrer">Bei Google suchen ↗</a>
+                </form>
+
+                <div class="row g-3">
+                    <div class="col-lg-5">
+                        @if (_searching) { <p class="small text-muted">Suche läuft …</p> }
+                        @if (_searchError != null) { <p class="small text-danger">@_searchError</p> }
+                        @if (!_searching && _searchError == null && _suggestions.Count == 0) { <p class="small text-muted">Keine Treffer. Suchbegriff ändern oder rechts eine Adresse eintragen.</p> }
+                        @foreach (var suggestion in _suggestions)
+                        {
+                            <div class="border rounded p-2 mb-2 @(suggestion.Url == _previewUrl ? "border-primary bg-light" : "")">
+                                <div class="fw-semibold small">
+                                    @if (suggestion.Source == "Ghost") { <span class="badge bg-success me-1">Ghost</span> }
+                                    @if (suggestion.Source == "Archiv") { <span class="badge bg-warning text-dark me-1">Archiv</span> }
+                                    @suggestion.Title
+                                </div>
+                                <div class="small text-muted" style="overflow-wrap:anywhere">@suggestion.Url</div>
+                                @if (suggestion.Snippet.Length > 0) { <div class="small">@suggestion.Snippet</div> }
+                                <div class="mt-1 d-flex gap-1">
+                                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => Preview(suggestion.Url)">Vorschau</button>
+                                    <button class="btn btn-sm btn-primary" disabled="@_replacing" @onclick="() => ReplaceAsync(_selected, suggestion.Url)">Übernehmen</button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                    <div class="col-lg-7">
+                        <form class="d-flex flex-wrap gap-2 mb-2" @onsubmit="() => Preview(_addressInput)" @onsubmit:preventDefault>
+                            <input type="url" class="form-control form-control-sm" style="flex:1;min-width:200px" @bind="_addressInput" placeholder="https://… Adresse eingeben oder einen Treffer wählen" />
+                            <button class="btn btn-sm btn-outline-secondary" type="submit">Anzeigen</button>
+                            <button class="btn btn-sm btn-primary" type="button" disabled="@(!IsWebAddress(_addressInput) || _replacing)" @onclick="() => ReplaceAsync(_selected, _addressInput)">Diese Adresse übernehmen</button>
+                        </form>
+                        @if (_previewUrl.Length > 0)
+                        {
+                            <iframe src="@_previewUrl" title="Vorschau" referrerpolicy="no-referrer" style="width:100%;height:420px;border:1px solid var(--bs-border-color);border-radius:.375rem"
+                                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+                            <p class="small text-muted mt-1">
+                                Bleibt die Vorschau leer, verbietet die Seite das Einbetten –
+                                <a href="@_previewUrl" target="_blank" rel="noopener noreferrer">in neuem Tab öffnen ↗</a>.
+                            </p>
+                        }
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (_entries != null)
+    {
+        <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+            <span class="badge bg-danger">@_entries.Count(e => e.State == LinkState.Broken && e.ReplacedWith == null) tot</span>
+            <span class="badge bg-warning text-dark">@_entries.Count(e => e.State == LinkState.Unsure && e.ReplacedWith == null) unklar</span>
+            <span class="badge bg-success">@_entries.Count(e => e.State == LinkState.Ok) erreichbar</span>
+            @if (_entries.Any(e => e.ReplacedWith != null))
+            {
+                <span class="badge bg-primary">@_entries.Count(e => e.ReplacedWith != null) ersetzt</span>
+            }
+            <select class="form-select form-select-sm" style="width:auto" @bind="_filter">
+                <option value="problems">Tote und unklare</option>
+                <option value="broken">Nur tote</option>
+                <option value="ghost">Nur Links auf eigene Blogs</option>
+                <option value="all">Alle</option>
+            </select>
+            <input type="search" class="form-control form-control-sm" style="width:220px" placeholder="Adresse, Text, Beitrag..." @bind="_search" @bind:event="oninput" />
+            <span class="flex-grow-1"></span>
+            @if (GhostFixable.Count > 0)
+            {
+                @if (!_confirmBulk)
+                {
+                    <button class="btn btn-sm btn-success" @onclick="() => _confirmBulk = true" disabled="@_replacing">Alle @GhostFixable.Count Ghost-Treffer übernehmen …</button>
+                }
+                else
+                {
+                    <span class="small">@GhostFixable.Count Links in @GhostFixable.Sum(e => e.Occurrences.Select(o => o.PostId).Distinct().Count()) Beiträgen ersetzen?</span>
+                    <button class="btn btn-sm btn-success" @onclick="ReplaceAllGhostAsync">Ja, ersetzen</button>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => _confirmBulk = false">Abbrechen</button>
+                }
+            }
+        </div>
+
+        <div class="table-responsive" style="max-height:60vh;overflow:auto;border:1px solid var(--bs-border-color);border-radius:.375rem">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="table-light" style="position:sticky;top:0;z-index:1">
+                    <tr>
+                        <th>Status</th>
+                        <th>Link</th>
+                        <th>Vorkommen</th>
+                        <th>Vorschlag / Aktion</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var entry in Filtered)
+                    {
+                        <tr @key="entry.Url" class="@(entry == _selected ? "table-active" : "")">
+                            <td style="width:7rem">
+                                @if (entry.ReplacedWith != null) { <span class="badge bg-primary">ersetzt</span> }
+                                else if (entry.State == LinkState.Broken) { <span class="badge bg-danger">tot</span> }
+                                else if (entry.State == LinkState.Unsure) { <span class="badge bg-warning text-dark">unklar</span> }
+                                else { <span class="badge bg-success">ok</span> }
+                                @if (entry.IsGhostLink) { <span class="badge bg-light text-dark border ms-1" title="Link auf einen deiner Ghost-Blogs">Ghost</span> }
+                            </td>
+                            <td style="max-width:28rem;overflow-wrap:anywhere">
+                                <a href="@entry.Url" target="_blank" rel="noopener noreferrer" class="small">@entry.Url</a>
+                                @if (entry.Text.Length > 0) { <div class="small text-muted">„@entry.Text“</div> }
+                                <div class="small @(entry.State == LinkState.Ok ? "text-muted" : "text-danger-emphasis")">@entry.Reason</div>
+                                @if (entry.ReplacedWith != null) { <div class="small text-primary">→ @entry.ReplacedWith</div> }
+                            </td>
+                            <td class="small" style="max-width:16rem">
+                                @foreach (var occurrence in entry.Occurrences.DistinctBy(o => o.PostId).Take(3))
+                                {
+                                    <div class="text-truncate">
+                                        <a href="@EditorUrl(occurrence)" target="_blank" rel="noopener" title="In Ghost bearbeiten">@occurrence.PostTitle</a>
+                                    </div>
+                                }
+                                @if (entry.Occurrences.DistinctBy(o => o.PostId).Count() > 3)
+                                {
+                                    <div class="text-muted">… und @(entry.Occurrences.DistinctBy(o => o.PostId).Count() - 3) weitere</div>
+                                }
+                            </td>
+                            <td class="small">
+                                @if (entry.ReplacedWith == null && entry.State != LinkState.Ok)
+                                {
+                                    @if (entry.BestGhostMatch is { } match)
+                                    {
+                                        <div class="mb-1" style="overflow-wrap:anywhere">
+                                            <span class="badge bg-success">@match.InstanceName</span> @match.Url
+                                        </div>
+                                        <button class="btn btn-sm btn-success me-1" disabled="@_replacing" @onclick="() => ReplaceAsync(entry, match.Url)">Übernehmen</button>
+                                    }
+                                    <button class="btn btn-sm btn-outline-primary" @onclick="() => OpenAssistant(entry)">Ersatz suchen</button>
+                                }
+                                else if (entry.ReplacedWith == null && entry.GhostMatches.Count > 1)
+                                {
+                                    <span class="text-muted" title="@string.Join(", ", entry.GhostMatches.Select(m => m.InstanceName))">Slug in @entry.GhostMatches.Count Blogs</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (Filtered.Count == 0)
+        {
+            <p class="text-muted mt-2">Keine Links für diesen Filter.</p>
+        }
+    }
+}
+
+@code {
+    private List<GhostInstance> _instances = new();
+    private string _instanceId = "";
+    private bool _includeExternal = true;
+    private bool _running;
+    private bool _replacing;
+    private bool _confirmBulk;
+    private string? _error;
+    private string? _message;
+    private LinkCheckProgress _progress = new();
+    private List<LinkCheckEntry>? _entries;
+    private string _filter = "problems";
+    private string _search = "";
+    private CancellationTokenSource? _cancel;
+    private DateTime _lastRefresh;
+
+    // Assistent
+    private LinkCheckEntry? _selected;
+    private List<LinkSuggestion> _suggestions = new();
+    private string _searchQuery = "", _previewUrl = "", _addressInput = "";
+    private bool _searching;
+    private string? _searchError;
+
+    private GhostInstance? Instance => _instances.FirstOrDefault(i => i.Id == _instanceId);
+
+    private List<LinkCheckEntry> Filtered => (_entries ?? new())
+        .Where(e => _filter switch
+        {
+            "broken" => e.State == LinkState.Broken,
+            "ghost" => e.IsGhostLink,
+            "all" => true,
+            _ => e.State != LinkState.Ok || e.ReplacedWith != null
+        })
+        .Where(e => string.IsNullOrWhiteSpace(_search)
+                    || e.Url.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || e.Text.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || e.Occurrences.Any(o => o.PostTitle.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)))
+        .ToList();
+
+    /// <summary>Tote Links, für die es einen veröffentlichten Beitrag mit gleichem Slug in einem Ghost-Blog gibt.</summary>
+    private List<LinkCheckEntry> GhostFixable => (_entries ?? new())
+        .Where(e => e.State == LinkState.Broken && e.ReplacedWith == null && e.BestGhostMatch != null).ToList();
+
+    protected override void OnInitialized()
+    {
+        _instances = ConfigService.Load().Instances;
+        _instanceId = _instances.FirstOrDefault()?.Id ?? "";
+    }
+
+    private void Reset()
+    {
+        _entries = null;
+        _error = _message = null;
+        CloseAssistant();
+    }
+
+    private async Task RunAsync()
+    {
+        if (Instance == null) return;
+        Reset();
+        _running = true;
+        _progress = new LinkCheckProgress();
+        _cancel = new CancellationTokenSource();
+        try
+        {
+            _entries = await Checker.CheckAsync(Instance, _includeExternal, p =>
+            {
+                _progress = p;
+                // Nicht bei jedem einzelnen Link neu zeichnen
+                if (DateTime.UtcNow - _lastRefresh > TimeSpan.FromMilliseconds(300))
+                {
+                    _lastRefresh = DateTime.UtcNow;
+                    _ = InvokeAsync(StateHasChanged);
+                }
+            }, _cancel.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            _error = "Prüfung abgebrochen.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Link-Prüfung fehlgeschlagen");
+            _error = $"Prüfung fehlgeschlagen: {ex.Message}";
+        }
+        finally
+        {
+            _running = false;
+            _cancel?.Dispose();
+            _cancel = null;
+        }
+    }
+
+    private void Cancel() => _cancel?.Cancel();
+
+    private async Task ReplaceAsync(LinkCheckEntry? entry, string newUrl)
+    {
+        newUrl = newUrl.Trim();
+        if (entry == null || Instance == null || !IsWebAddress(newUrl)) return;
+        _replacing = true;
+        _error = _message = null;
+        try
+        {
+            var (changed, problems) = await Checker.ReplaceAsync(Instance, entry, newUrl);
+            if (changed > 0)
+            {
+                _message = $"Link in {changed} {(changed == 1 ? "Eintrag" : "Einträgen")} ersetzt: {entry.Url} → {newUrl}";
+                if (entry == _selected) CloseAssistant();
+            }
+            if (problems.Count > 0)
+                _error = string.Join(" ", problems);
+        }
+        finally
+        {
+            _replacing = false;
+        }
+    }
+
+    private async Task ReplaceAllGhostAsync()
+    {
+        if (Instance == null) return;
+        _confirmBulk = false;
+        _replacing = true;
+        _error = _message = null;
+        var problems = new List<string>();
+        int links = 0, posts = 0;
+        try
+        {
+            foreach (var entry in GhostFixable)
+            {
+                var (changed, entryProblems) = await Checker.ReplaceAsync(Instance, entry, entry.BestGhostMatch!.Url);
+                if (changed > 0) { links++; posts += changed; }
+                problems.AddRange(entryProblems);
+                await InvokeAsync(StateHasChanged);
+            }
+            _message = $"{links} Links ersetzt ({posts} Änderungen an Beiträgen/Seiten).";
+            if (problems.Count > 0) _error = string.Join(" ", problems);
+        }
+        finally
+        {
+            _replacing = false;
+        }
+    }
+
+    private string EditorUrl(LinkOccurrence occurrence) =>
+        $"{Instance?.Url.TrimEnd('/')}/ghost/#/editor/{(occurrence.Resource == "pages" ? "page" : "post")}/{occurrence.PostId}";
+
+    // ---- Assistent wie im WP-Import ----
+
+    private static bool IsWebAddress(string text) =>
+        Uri.TryCreate(text.Trim(), UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+    private void OpenAssistant(LinkCheckEntry entry)
+    {
+        _selected = entry;
+        _suggestions = new();
+        _previewUrl = _addressInput = "";
+        _searchError = null;
+        _searchQuery = entry.Text.Length > 0 ? entry.Text : entry.Url;
+        _ = SearchAsync(includeArchive: true);
+    }
+
+    private void CloseAssistant()
+    {
+        _selected = null;
+        _suggestions = new();
+        _previewUrl = _addressInput = "";
+    }
+
+    private async Task SearchAsync(bool includeArchive = false)
+    {
+        var entry = _selected;
+        if (entry == null) return;
+        _searching = true;
+        _searchError = null;
+        StateHasChanged();
+
+        // Treffer in den Ghost-Blogs zuerst, sie sind fast immer der richtige Ersatz
+        var found = entry.GhostMatches
+            .Where(m => !LinkCheckEntry.SameUrl(m.Url, entry.Url))
+            .Select(m => new LinkSuggestion(m.Title, m.Url, m.Status == "published" ? $"Gleicher Slug in {m.InstanceName}" : $"Gleicher Slug in {m.InstanceName} – noch nicht veröffentlicht ({m.Status})", "Ghost"))
+            .ToList();
+        try
+        {
+            var archived = includeArchive ? await Search.FindArchivedAsync(entry.Url) : _suggestions.FirstOrDefault(s => s.Source == "Archiv");
+            if (archived != null) found.Add(archived);
+            found.AddRange(await Search.SearchAsync(_searchQuery));
+        }
+        catch (Exception ex)
+        {
+            _searchError = $"Die automatische Suche geht gerade nicht: {ex.Message}. „Bei Google suchen“ öffnet die Suche in einem neuen Tab; die gefundene Adresse kannst du rechts eintragen und übernehmen.";
+        }
+
+        if (entry == _selected)
+        {
+            _suggestions = found;
+            _searching = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void Preview(string url)
+    {
+        url = url.Trim();
+        if (!IsWebAddress(url)) return;
+        _previewUrl = _addressInput = url;
+    }
+
+    public void Dispose() => _cancel?.Cancel();
+}

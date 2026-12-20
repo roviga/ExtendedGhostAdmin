@@ -1,0 +1,509 @@
+@page "/members"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inject GhostConfigService ConfigService
+@inject GhostApiService GhostApi
+@inject IJSRuntime JS
+@inject ILogger<Members> Logger
+
+<PageTitle>Ghost Mitglieder</PageTitle>
+
+<HelpButton Title="Mitglieder"><MembersHelp /></HelpButton>
+<h1>Mitglieder</h1>
+
+@if (_instances.Count == 0)
+{
+    <div class="alert alert-warning">
+        Keine Ghost-Instanzen konfiguriert. Bitte zuerst unter <a href="settings">Einstellungen</a> eine Instanz anlegen.
+    </div>
+}
+else
+{
+    <div class="row g-2 mb-3 align-items-end">
+        <div class="col-md-3">
+            <label class="form-label">Ghost-Instanz</label>
+            <select class="form-select" @bind="_selectedInstanceId" @bind:after="InstanceChanged">
+                @foreach (var instance in _instances)
+                {
+                    <option value="@instance.Id">@instance.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-3">
+            <label class="form-label" for="member-search">Suche</label>
+            <input id="member-search" class="form-control" placeholder="Name oder E-Mail" @bind="_search" @bind:event="oninput" @onkeydown="SearchKey" />
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Status</label>
+            <select class="form-select" @bind="_status" @bind:after="() => LoadMembers(1)">
+                <option value="">Alle</option>
+                <option value="free">Kostenlos</option>
+                <option value="comped">Tier gratis</option>
+                <option value="paid">Bezahlt</option>
+            </select>
+        </div>
+        <div class="col-md-4 d-flex gap-2 justify-content-md-end">
+            <button class="btn btn-outline-primary" @onclick="() => LoadMembers(1)" disabled="@_isLoading">
+                @if (_isLoading)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                }
+                Suchen
+            </button>
+            <button class="btn btn-primary" @onclick="ShowNewDialog" disabled="@(SelectedInstance == null)">
+                <span class="bi bi-person-plus" aria-hidden="true"></span> Neues Mitglied
+            </button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_errorMessage))
+    {
+        <div class="alert alert-danger">@_errorMessage</div>
+    }
+    @if (!string.IsNullOrEmpty(_successMessage))
+    {
+        <div class="alert alert-success">@_successMessage</div>
+    }
+
+    @if (PaidTiers.Count == 0 && _tiersLoaded)
+    {
+        <div class="alert alert-info small">
+            Diese Instanz hat noch kein bezahltes Tier. Tiers legst du unter <a href="tiers">Tiers</a> an – erst dann kannst du hier Mitglieder zuordnen.
+        </div>
+    }
+
+    @if (_checked.Count > 0)
+    {
+        <div class="card mb-3 border-primary">
+            <div class="card-body py-2 d-flex flex-wrap gap-3 align-items-center">
+                <strong>@_checked.Count ausgewählt</strong>
+                <span class="small text-muted">Tiers hinzufügen:</span>
+                @foreach (var tier in PaidTiers.Where(t => t.Active))
+                {
+                    <div class="form-check form-check-inline m-0">
+                        <input class="form-check-input" type="checkbox" id="bulk-@tier.Id" checked="@_bulkTiers.Contains(tier.Id)"
+                               @onchange="e => Toggle(_bulkTiers, tier.Id, (bool)e.Value!)" />
+                        <label class="form-check-label" for="bulk-@tier.Id">@tier.Name</label>
+                    </div>
+                }
+                <button class="btn btn-sm btn-primary" @onclick="BulkAddTiers" disabled="@(_isSaving || _bulkTiers.Count == 0)">
+                    @if (_isSaving) { <span class="spinner-border spinner-border-sm" aria-hidden="true"></span> }
+                    Zuordnen
+                </button>
+                <button class="btn btn-sm btn-link" @onclick="() => _checked.Clear()">Auswahl aufheben</button>
+            </div>
+        </div>
+    }
+
+    @if (_page is { } current)
+    {
+        @if (current.Members.Count == 0)
+        {
+            <div class="alert alert-info">Keine Mitglieder gefunden.</div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-hover align-middle">
+                    <thead>
+                        <tr>
+                            <th style="width:2rem">
+                                <input class="form-check-input" type="checkbox" title="Alle auf dieser Seite"
+                                       checked="@(current.Members.All(m => _checked.Contains(m.Id)))" @onchange="e => CheckPage((bool)e.Value!)" />
+                            </th>
+                            <th>Mitglied</th>
+                            <th>Status</th>
+                            <th>Tiers</th>
+                            <th>Labels</th>
+                            <th>Seit</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var member in current.Members)
+                        {
+                            <tr>
+                                <td>
+                                    <input class="form-check-input" type="checkbox" checked="@_checked.Contains(member.Id)"
+                                           @onchange="e => Toggle(_checked, member.Id, (bool)e.Value!)" />
+                                </td>
+                                <td>
+                                    <div>@(member.Name.Length > 0 ? member.Name : "—")</div>
+                                    <div class="small text-muted">@member.Email</div>
+                                </td>
+                                <td><span class="badge @StatusClass(member.Status)">@StatusText(member.Status)</span></td>
+                                <td>
+                                    @foreach (var tier in member.Tiers)
+                                    {
+                                        <span class="badge bg-light text-dark border me-1">@tier.Name</span>
+                                    }
+                                </td>
+                                <td class="small">@string.Join(", ", member.Labels)</td>
+                                <td class="small text-nowrap">@member.CreatedAt?.ToLocalTime().ToString("dd.MM.yyyy")</td>
+                                <td class="text-end text-nowrap">
+                                    <button class="btn btn-sm btn-outline-primary" @onclick="() => ShowEditDialog(member)">Bearbeiten</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="d-flex justify-content-between align-items-center">
+                <span class="small text-muted">@current.Total Mitglieder · Seite @current.Page von @current.Pages</span>
+                <div class="btn-group">
+                    <button class="btn btn-sm btn-outline-secondary" disabled="@(current.Page <= 1 || _isLoading)" @onclick="() => LoadMembers(current.Page - 1)">Zurück</button>
+                    <button class="btn btn-sm btn-outline-secondary" disabled="@(current.Page >= current.Pages || _isLoading)" @onclick="() => LoadMembers(current.Page + 1)">Weiter</button>
+                </div>
+            </div>
+        }
+    }
+}
+
+@if (_dialogOpen)
+{
+    <div class="modal show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.5);">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">@(_editing == null ? "Neues Mitglied" : $"Mitglied bearbeiten: {_editing.Email}")</h5>
+                    <button type="button" class="btn-close" @onclick="CloseDialog"></button>
+                </div>
+                <div class="modal-body">
+                    @if (_editing == null)
+                    {
+                        <div class="mb-3">
+                            <label class="form-label">E-Mail</label>
+                            <input type="email" class="form-control" @bind="_editEmail" />
+                        </div>
+                    }
+                    <div class="mb-3">
+                        <label class="form-label">Name <span class="text-muted small">(optional)</span></label>
+                        <input type="text" class="form-control" @bind="_editName" maxlength="191" />
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Labels <span class="text-muted small">(durch Komma getrennt, z. B. „Familie, Freunde“)</span></label>
+                        <input type="text" class="form-control" @bind="_editLabels" />
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Notiz <span class="text-muted small">(nur für dich sichtbar)</span></label>
+                        <textarea class="form-control" rows="2" @bind="_editNote" maxlength="2000"></textarea>
+                    </div>
+
+                    <label class="form-label d-block">Tiers <span class="text-muted small">(werden gratis vergeben; das kostenlose Tier hat jedes Mitglied)</span></label>
+                    @if (DialogTiers.Count == 0)
+                    {
+                        <p class="small text-muted">Keine bezahlten Tiers vorhanden.</p>
+                    }
+                    @foreach (var tier in DialogTiers)
+                    {
+                        var locked = _editing?.PaidTierIds.Contains(tier.Id) == true;
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="tier-@tier.Id" checked="@_editTiers.Contains(tier.Id)" disabled="@locked"
+                                   @onchange="e => Toggle(_editTiers, tier.Id, (bool)e.Value!)" />
+                            <label class="form-check-label" for="tier-@tier.Id">
+                                @tier.Name
+                                @if (!tier.Active) { <span class="badge bg-warning text-dark ms-1">archiviert</span> }
+                                @if (locked) { <span class="small text-muted ms-1">(bezahltes Abo – nur in Ghost bzw. Stripe änderbar)</span> }
+                            </label>
+                        </div>
+                    }
+
+                    @if (_editing == null)
+                    {
+                        <div class="form-check mt-3">
+                            <input class="form-check-input" type="checkbox" id="send-signup" @bind="_editSendEmail" />
+                            <label class="form-check-label" for="send-signup">Ghosts Anmelde-E-Mail mit Link an das Mitglied schicken</label>
+                        </div>
+                    }
+                    else
+                    {
+                        <hr />
+                        <h6>Anmelden ohne Passwort</h6>
+                        <p class="small text-muted mb-2">
+                            Ghost-Mitglieder haben kein Passwort. Mit diesem Link ist man direkt als dieses Mitglied angemeldet –
+                            gib ihn nur der Person selbst weiter.
+                        </p>
+                        @if (_signInUrl == null)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary" @onclick="CreateSignInUrl" disabled="@_isSaving">
+                                <span class="bi bi-link-45deg" aria-hidden="true"></span> Anmeldelink erzeugen
+                            </button>
+                        }
+                        else
+                        {
+                            <div class="input-group input-group-sm">
+                                <input class="form-control" readonly value="@_signInUrl" />
+                                <button class="btn btn-outline-secondary" @onclick="CopySignInUrl">@(_copied ? "Kopiert" : "Kopieren")</button>
+                            </div>
+                        }
+                    }
+
+                    @if (!string.IsNullOrEmpty(_editError))
+                    {
+                        <div class="alert alert-danger mt-3 mb-0">@_editError</div>
+                    }
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseDialog">Abbrechen</button>
+                    <button type="button" class="btn btn-primary" @onclick="SaveMember" disabled="@_isSaving">
+                        @if (_isSaving)
+                        {
+                            <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                            <span>Speichere...</span>
+                        }
+                        else
+                        {
+                            <span>In Ghost speichern</span>
+                        }
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<GhostInstance> _instances = new();
+    private string _selectedInstanceId = "";
+    private List<GhostTier> _tiers = new();
+    private bool _tiersLoaded;
+    private GhostMemberPage? _page;
+    private string _search = "", _status = "";
+    private bool _isLoading, _isSaving;
+    private string? _errorMessage, _successMessage;
+    private readonly HashSet<string> _checked = new();
+    private readonly HashSet<string> _bulkTiers = new();
+
+    private bool _dialogOpen;
+    private GhostMember? _editing;
+    private string _editEmail = "", _editName = "", _editLabels = "", _editNote = "";
+    private readonly HashSet<string> _editTiers = new();
+    private bool _editSendEmail;
+    private string? _editError, _signInUrl;
+    private bool _copied;
+
+    private GhostInstance? SelectedInstance => _instances.FirstOrDefault(i => i.Id == _selectedInstanceId);
+
+    private List<GhostTier> PaidTiers => _tiers.Where(t => !t.IsFree).OrderByDescending(t => t.Active).ThenBy(t => t.Name).ToList();
+
+    // Aktive Tiers plus archivierte, die das Mitglied noch hat
+    private List<GhostTier> DialogTiers => PaidTiers.Where(t => t.Active || _editTiers.Contains(t.Id)).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _instances = ConfigService.Load().Instances;
+        _selectedInstanceId = _instances.FirstOrDefault()?.Id ?? "";
+        if (SelectedInstance != null)
+            await InstanceChanged();
+    }
+
+    private async Task InstanceChanged()
+    {
+        _checked.Clear();
+        _bulkTiers.Clear();
+        _tiersLoaded = false;
+        _successMessage = null;
+        try
+        {
+            _tiers = SelectedInstance == null ? new() : await GhostApi.GetTiersAsync(SelectedInstance);
+            _tiersLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Laden der Tiers");
+            _errorMessage = $"Fehler beim Laden der Tiers: {ex.Message}";
+            _tiers = new();
+        }
+        await LoadMembers(1);
+    }
+
+    private async Task SearchKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await LoadMembers(1);
+    }
+
+    private async Task LoadMembers(int page)
+    {
+        var instance = SelectedInstance;
+        if (instance == null) return;
+        _isLoading = true;
+        _errorMessage = null;
+        StateHasChanged();
+        try
+        {
+            _page = await GhostApi.GetMembersAsync(instance, _search, _status, page);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Laden der Mitglieder");
+            _errorMessage = $"Fehler beim Laden der Mitglieder: {ex.Message}";
+            _page = null;
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+    }
+
+    private static void Toggle(HashSet<string> set, string id, bool on)
+    {
+        if (on) set.Add(id); else set.Remove(id);
+    }
+
+    private void CheckPage(bool on)
+    {
+        foreach (var member in _page?.Members ?? new()) Toggle(_checked, member.Id, on);
+    }
+
+    private void ShowNewDialog()
+    {
+        OpenDialog(null);
+        _editSendEmail = false;
+    }
+
+    private void ShowEditDialog(GhostMember member) => OpenDialog(member);
+
+    private void OpenDialog(GhostMember? member)
+    {
+        _editing = member;
+        _editEmail = member?.Email ?? "";
+        _editName = member?.Name ?? "";
+        _editLabels = string.Join(", ", member?.Labels ?? new());
+        _editNote = member?.Note ?? "";
+        _editTiers.Clear();
+        foreach (var tier in member?.Tiers ?? new()) _editTiers.Add(tier.Id);
+        _editError = null;
+        _signInUrl = null;
+        _copied = false;
+        _successMessage = null;
+        _dialogOpen = true;
+    }
+
+    private void CloseDialog()
+    {
+        _dialogOpen = false;
+        _editing = null;
+        _signInUrl = null;
+    }
+
+    private List<string> ParsedLabels() =>
+        _editLabels.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    private async Task SaveMember()
+    {
+        var instance = SelectedInstance;
+        if (instance == null) return;
+        if (_editing == null && !System.Net.Mail.MailAddress.TryCreate(_editEmail.Trim(), out _))
+        {
+            _editError = "Bitte eine gültige E-Mail-Adresse eingeben.";
+            return;
+        }
+
+        _isSaving = true;
+        _editError = null;
+        StateHasChanged();
+        try
+        {
+            // Stripe-Abos bleiben immer drin, auch wenn die Checkbox nicht verändert werden konnte
+            var tiers = _editTiers.Union(_editing?.PaidTierIds ?? new()).ToList();
+            GhostMember saved = _editing == null
+                ? await GhostApi.CreateMemberAsync(instance, _editEmail, _editName, _editNote, ParsedLabels(), tiers, _editSendEmail)
+                : await GhostApi.UpdateMemberAsync(instance, _editing.Id, _editName, _editNote, ParsedLabels(), tiers);
+            _successMessage = _editing == null
+                ? $"Mitglied {saved.Email} angelegt{(_editSendEmail ? ", Anmelde-E-Mail verschickt" : "")}."
+                : $"Mitglied {saved.Email} gespeichert.";
+            CloseDialog();
+            await LoadMembers(_page?.Page ?? 1);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Fehler beim Speichern des Mitglieds");
+            _editError = $"Fehler beim Speichern: {ex.Message}";
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private async Task BulkAddTiers()
+    {
+        var instance = SelectedInstance;
+        if (instance == null || _page == null) return;
+        _isSaving = true;
+        _errorMessage = _successMessage = null;
+        StateHasChanged();
+
+        // Ausgewählte können auf anderen Seiten liegen – die Tiers jedes Mitglieds kommen frisch aus Ghost
+        int changed = 0, unchanged = 0;
+        var errors = new List<string>();
+        foreach (var id in _checked.ToList())
+        {
+            try
+            {
+                var current = await GhostApi.GetMemberAsync(instance, id);
+                var tiers = current.Tiers.Select(t => t.Id).ToHashSet();
+                if (_bulkTiers.All(tiers.Contains)) { unchanged++; continue; }
+                tiers.UnionWith(_bulkTiers);
+                await GhostApi.UpdateMemberAsync(instance, id, null, null, null, tiers);
+                changed++;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "Tier-Zuordnung für Mitglied {Id} fehlgeschlagen", id);
+                errors.Add(ex.Message);
+            }
+        }
+        _isSaving = false;
+        var names = string.Join(", ", PaidTiers.Where(t => _bulkTiers.Contains(t.Id)).Select(t => t.Name));
+        _successMessage = $"{names}: {changed} Mitglieder zugeordnet{(unchanged > 0 ? $", {unchanged} hatten es schon" : "")}.";
+        if (errors.Count > 0) _errorMessage = $"{errors.Count} fehlgeschlagen: {string.Join(" · ", errors.Distinct().Take(3))}";
+        _checked.Clear();
+        _bulkTiers.Clear();
+        await LoadMembers(_page.Page);
+    }
+
+    private async Task CreateSignInUrl()
+    {
+        var instance = SelectedInstance;
+        if (instance == null || _editing == null) return;
+        _isSaving = true;
+        _editError = null;
+        try
+        {
+            _signInUrl = await GhostApi.GetMemberSignInUrlAsync(instance, _editing.Id);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Anmeldelink fehlgeschlagen");
+            _editError = $"Anmeldelink konnte nicht erzeugt werden: {ex.Message}";
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private async Task CopySignInUrl()
+    {
+        if (_signInUrl == null) return;
+        await JS.InvokeVoidAsync("navigator.clipboard.writeText", _signInUrl);
+        _copied = true;
+    }
+
+    private static string StatusText(string status) => status switch
+    {
+        "paid" => "bezahlt",
+        "comped" => "Tier gratis",
+        "gift" => "Geschenk",
+        _ => "kostenlos"
+    };
+
+    private static string StatusClass(string status) => status switch
+    {
+        "paid" => "bg-success",
+        "comped" => "bg-primary",
+        "gift" => "bg-info text-dark",
+        _ => "bg-secondary"
+    };
+}

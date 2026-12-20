@@ -1,0 +1,24 @@
+# Build-Ausgaben
+bin/
+obj/
+.vs/
+.idea/
+*.user
+
+# Laufzeitdaten und Zugangsdaten (niemals committen)
+ghost-instances.json
+social-settings.json
+travel-map-settings.json
+appsettings.Development.json
+logs/
+*.db
+*.db-shm
+*.db-wal
+*.bak*
+
+# Laufzeitdaten des WP-Imports
+CSharpGhostImporter/imagecache.txt
+CSharpGhostImporter/processed_posts.txt
+CSharpGhostImporter/test_gallery.html
+ghost_import.zip
+*.zip

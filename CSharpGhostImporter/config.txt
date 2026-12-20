@@ -1,0 +1,6 @@
+# WP2Ghost Konfiguration
+# Ändere die Werte und starte das Programm neu
+
+wpBaseUrl=https://deine-domain.com
+outputZipPath=ghost_import.zip
+maxPosts=-1

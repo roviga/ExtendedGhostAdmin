@@ -1,0 +1,392 @@
+@page "/post-categories"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inject GhostConfigService ConfigService
+@inject PostCategoryService Categories
+@inject GhostApiService GhostApi
+@inject ILogger<PostCategories> Logger
+
+<PageTitle>Kategorien zuweisen</PageTitle>
+
+<HelpButton Title="Kategorien zuweisen"><PostCategoriesHelp /></HelpButton>
+<h1>Kategorien zuweisen</h1>
+<p class="text-muted">
+    Beiträge nach Kategorie (Tag) filtern und einer neuen Hauptkategorie zuweisen. In Ghost ist die Hauptkategorie der
+    <strong>erste Tag</strong> eines Beitrags – nach ihm richten sich Adresse-Vorlagen, Themes und die Anzeige der Kategorie.
+</p>
+
+@if (_instances.Count == 0)
+{
+    <div class="alert alert-warning">Keine Ghost-Instanzen konfiguriert. Bitte zuerst unter <a href="settings">Einstellungen</a> eine Instanz anlegen.</div>
+}
+else
+{
+    <div class="row g-3 mb-3 align-items-end">
+        <div class="col-md-3">
+            <label class="form-label">Blog</label>
+            <select class="form-select" @bind="_instanceId" @bind:after="LoadAsync" disabled="@_busy">
+                @foreach (var instance in _instances)
+                {
+                    <option value="@instance.Id">@instance.Name</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label">Art</label>
+            <select class="form-select" @bind="_resource" @bind:after="LoadAsync" disabled="@_busy">
+                <option value="posts">Beiträge</option>
+                <option value="pages">Seiten</option>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <button class="btn btn-outline-primary" @onclick="LoadAsync" disabled="@_busy">
+                @if (_loading) { <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> }
+                Neu laden
+            </button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger">@_error</div>
+    }
+    @if (!string.IsNullOrEmpty(_message))
+    {
+        <div class="alert alert-success">@_message</div>
+    }
+
+    @if (_posts != null)
+    {
+        <div class="row g-2 mb-2 align-items-center">
+            <div class="col-md-3">
+                <select class="form-select form-select-sm" @bind="_filterTagId">
+                    <option value="">Alle Kategorien</option>
+                    <option value="@NoTag">(ohne Kategorie)</option>
+                    @foreach (var tag in AllTags)
+                    {
+                        <option value="@tag.Id">@tag.Name (@TagCount(tag))</option>
+                    }
+                </select>
+            </div>
+            <div class="col-md-3">
+                <select class="form-select form-select-sm" @bind="_filterMode" disabled="@(_filterTagId.Length == 0 || _filterTagId == NoTag)">
+                    <option value="primary">… als Hauptkategorie</option>
+                    <option value="any">… als irgendein Tag</option>
+                    <option value="secondary">… nur als weiterer Tag</option>
+                </select>
+            </div>
+            <div class="col-md-3">
+                <input type="search" class="form-control form-control-sm" placeholder="Titel oder Slug..." @bind="_search" @bind:event="oninput" />
+            </div>
+            <div class="col-md-3 text-md-end small">
+                <span class="text-muted">@Filtered.Count von @_posts.Count, <strong>@_selected.Count</strong> gewählt</span>
+                <button class="btn btn-sm btn-link" @onclick="SelectAllFiltered" disabled="@_busy">alle angezeigten</button>
+                <button class="btn btn-sm btn-link" @onclick="() => _selected.Clear()" disabled="@_busy">keine</button>
+            </div>
+        </div>
+
+        <div class="table-responsive mb-3" style="max-height:55vh;overflow:auto;border:1px solid var(--bs-border-color);border-radius:.375rem">
+            <table class="table table-sm table-hover align-middle mb-0">
+                <thead class="table-light" style="position:sticky;top:0;z-index:1">
+                    <tr>
+                        <th style="width:2rem"></th>
+                        <th role="button" @onclick='() => SortBy("title")'>Titel @SortMark("title")</th>
+                        <th role="button" @onclick='() => SortBy("primary")'>Hauptkategorie @SortMark("primary")</th>
+                        <th>Weitere Tags</th>
+                        <th role="button" @onclick='() => SortBy("status")'>Status @SortMark("status")</th>
+                        <th role="button" @onclick='() => SortBy("date")'>Datum @SortMark("date")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var post in Filtered)
+                    {
+                        <tr @key="post.Id">
+                            <td>
+                                <input class="form-check-input" type="checkbox" checked="@_selected.Contains(post.Id)" disabled="@_busy"
+                                       @onchange="e => Toggle(post.Id, e.Value is true)" />
+                            </td>
+                            <td>
+                                <div>@post.Title</div>
+                                <div class="small text-muted">
+                                    @post.Slug
+                                    @if (!string.IsNullOrEmpty(post.Url)) { <a href="@post.Url" target="_blank" rel="noopener" class="ms-1">↗</a> }
+                                </div>
+                            </td>
+                            <td>
+                                @if (post.Primary is { } primary)
+                                {
+                                    <span class="badge bg-primary">@primary.Name</span>
+                                }
+                                else
+                                {
+                                    <span class="text-muted small">–</span>
+                                }
+                            </td>
+                            <td>
+                                @foreach (var tag in post.Tags.Skip(1))
+                                {
+                                    <span class="badge bg-light text-dark border me-1">@tag.Name</span>
+                                }
+                            </td>
+                            <td class="small">@StatusText(post.Status)</td>
+                            <td class="small text-nowrap">@post.PublishedAt?.ToLocalTime().ToString("dd.MM.yyyy")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title">Neue Hauptkategorie für @_selected.Count @(_resource == "pages" ? "Seite(n)" : "Beitrag/Beiträge")</h5>
+                <div class="row g-3 align-items-end">
+                    <div class="col-md-4">
+                        <label class="form-label">Kategorie</label>
+                        <select class="form-select" @bind="_targetTagId" disabled="@_busy">
+                            <option value="">– wählen –</option>
+                            <option value="@NewTag">+ Neue Kategorie anlegen …</option>
+                            @foreach (var tag in _instanceTags.Where(t => !t.Name.StartsWith('#')))
+                            {
+                                <option value="@tag.Id">@tag.Name</option>
+                            }
+                        </select>
+                    </div>
+                    @if (_targetTagId == NewTag)
+                    {
+                        <div class="col-md-3">
+                            <label class="form-label">Name der neuen Kategorie</label>
+                            <input class="form-control" @bind="_newTagName" @bind:event="oninput" disabled="@_busy" />
+                        </div>
+                    }
+                    <div class="col-md-4">
+                        <label class="form-label">Bisherige Hauptkategorie</label>
+                        <select class="form-select" @bind="_previous" disabled="@_busy">
+                            <option value="@PreviousPrimary.Keep">bleibt als weiterer Tag</option>
+                            <option value="@PreviousPrimary.Remove">entfernen (Kategorie wechseln)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="mt-3">
+                    @if (!_confirm)
+                    {
+                        <button class="btn btn-primary" @onclick="() => _confirm = true" disabled="@(_busy || _selected.Count == 0 || !TargetValid)">Zuweisen …</button>
+                    }
+                    else
+                    {
+                        <div class="alert alert-info mb-0">
+                            <strong>@_selected.Count</strong> @(_resource == "pages" ? "Seite(n)" : "Beitrag/Beiträge") in <strong>@Instance?.Name</strong>
+                            bekommen <strong>@TargetName</strong> als Hauptkategorie@(_targetTagId == NewTag ? " (wird neu angelegt)" : "");
+                            die bisherige Hauptkategorie @(_previous == PreviousPrimary.Remove ? "wird entfernt" : "bleibt als weiterer Tag").
+                            <div class="mt-2">
+                                <button class="btn btn-sm btn-primary" @onclick="AssignAsync">Ja, zuweisen</button>
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => _confirm = false">Abbrechen</button>
+                            </div>
+                        </div>
+                    }
+                    @if (_busy && _total > 0)
+                    {
+                        <div class="small text-muted mt-2">@_done von @_total geändert …</div>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private const string NoTag = "__none__";
+    private const string NewTag = "__new__";
+
+    private List<GhostInstance> _instances = new();
+    private string _instanceId = "";
+    private string _resource = "posts";
+    private List<CategoryPost>? _posts;
+    private List<GhostTag> _instanceTags = new();
+    private readonly HashSet<string> _selected = new();
+    private string _filterTagId = "";
+    private string _filterMode = "primary";
+    private string _search = "";
+    private string _targetTagId = "";
+    private string _newTagName = "";
+    private PreviousPrimary _previous = PreviousPrimary.Keep;
+    private bool _loading, _busy, _confirm;
+    private int _done, _total;
+    private string? _error, _message;
+
+    private GhostInstance? Instance => _instances.FirstOrDefault(i => i.Id == _instanceId);
+
+    // Tags, die in den geladenen Beiträgen vorkommen (für den Filter)
+    private List<GhostTag> AllTags => (_posts ?? new()).SelectMany(p => p.Tags).DistinctBy(t => t.Id)
+        .OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+
+    private int TagCount(GhostTag tag) => (_posts ?? new()).Count(p => _filterMode switch
+    {
+        "any" => p.Tags.Any(t => t.Id == tag.Id),
+        "secondary" => p.Tags.Skip(1).Any(t => t.Id == tag.Id),
+        _ => p.Primary?.Id == tag.Id
+    });
+
+    private List<CategoryPost> Unsorted => (_posts ?? new())
+        .Where(p => _filterTagId switch
+        {
+            "" => true,
+            NoTag => p.Tags.Count == 0,
+            _ => _filterMode switch
+            {
+                "any" => p.Tags.Any(t => t.Id == _filterTagId),
+                "secondary" => p.Tags.Skip(1).Any(t => t.Id == _filterTagId),
+                _ => p.Primary?.Id == _filterTagId
+            }
+        })
+        .Where(p => string.IsNullOrWhiteSpace(_search)
+                    || p.Title.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || p.Slug.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    // ---- Sortierung (Standard: nach Hauptkategorie, Beiträge ohne Kategorie am Ende, darin neueste zuerst) ----
+    private string _sort = "primary";
+    private bool _sortDescending;
+
+    private List<CategoryPost> Filtered => Sort(Unsorted);
+
+    private List<CategoryPost> Sort(List<CategoryPost> posts)
+    {
+        var culture = StringComparer.CurrentCultureIgnoreCase;
+        IOrderedEnumerable<CategoryPost> ordered = _sort switch
+        {
+            "title" => _sortDescending ? posts.OrderByDescending(p => p.Title, culture) : posts.OrderBy(p => p.Title, culture),
+            "status" => _sortDescending ? posts.OrderByDescending(p => StatusText(p.Status), culture) : posts.OrderBy(p => StatusText(p.Status), culture),
+            "date" => _sortDescending ? posts.OrderByDescending(p => p.PublishedAt ?? DateTime.MinValue) : posts.OrderBy(p => p.PublishedAt ?? DateTime.MaxValue),
+            _ => (_sortDescending
+                    ? posts.OrderBy(p => p.Primary == null).ThenByDescending(p => p.Primary?.Name ?? "", culture)
+                    : posts.OrderBy(p => p.Primary == null).ThenBy(p => p.Primary?.Name ?? "", culture))
+                .ThenByDescending(p => p.PublishedAt ?? DateTime.MinValue)
+        };
+        return ordered.ThenBy(p => p.Title, culture).ToList();
+    }
+
+    private void SortBy(string column)
+    {
+        if (_sort == column) _sortDescending = !_sortDescending;
+        else { _sort = column; _sortDescending = column == "date"; }
+    }
+
+    private string SortMark(string column) => _sort != column ? "" : _sortDescending ? "▼" : "▲";
+
+    private bool TargetValid => _targetTagId == NewTag ? _newTagName.Trim().Length > 0 : _targetTagId.Length > 0;
+
+    private string TargetName => _targetTagId == NewTag
+        ? _newTagName.Trim()
+        : _instanceTags.FirstOrDefault(t => t.Id == _targetTagId)?.Name ?? "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _instances = ConfigService.Load().Instances;
+        _instanceId = _instances.FirstOrDefault()?.Id ?? "";
+        if (Instance != null) await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (Instance == null) return;
+        _loading = _busy = true;
+        _error = null;
+        _confirm = false;
+        try
+        {
+            _posts = await Categories.LoadAsync(Instance, _resource);
+            _instanceTags = (await GhostApi.GetTagsAsync(Instance)).OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            _selected.RemoveWhere(id => _posts.All(p => p.Id != id));
+            if (_filterTagId.Length > 0 && _filterTagId != NoTag && AllTags.All(t => t.Id != _filterTagId)) _filterTagId = "";
+            if (_targetTagId.Length > 0 && _targetTagId != NewTag && _instanceTags.All(t => t.Id != _targetTagId)) _targetTagId = "";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Laden der Beiträge fehlgeschlagen");
+            _error = $"Laden fehlgeschlagen: {ex.Message}";
+            _posts = null;
+        }
+        finally
+        {
+            _loading = _busy = false;
+        }
+    }
+
+    private void Toggle(string id, bool selected)
+    {
+        if (selected) _selected.Add(id); else _selected.Remove(id);
+        _confirm = false;
+    }
+
+    private void SelectAllFiltered()
+    {
+        foreach (var post in Filtered) _selected.Add(post.Id);
+        _confirm = false;
+    }
+
+    private async Task AssignAsync()
+    {
+        if (Instance == null || _posts == null) return;
+        _confirm = false;
+        _busy = true;
+        _error = _message = null;
+        var problems = new List<string>();
+        try
+        {
+            GhostTag category;
+            if (_targetTagId == NewTag)
+            {
+                // Gibt es den Namen schon, den vorhandenen Tag nehmen statt "name-2" anzulegen
+                category = _instanceTags.FirstOrDefault(t => t.Name.Equals(_newTagName.Trim(), StringComparison.OrdinalIgnoreCase))
+                           ?? await Categories.CreateTagAsync(Instance, _newTagName);
+                if (_instanceTags.All(t => t.Id != category.Id)) _instanceTags.Add(category);
+            }
+            else
+            {
+                category = _instanceTags.First(t => t.Id == _targetTagId);
+            }
+
+            var targets = _posts.Where(p => _selected.Contains(p.Id)).ToList();
+            _total = targets.Count;
+            _done = 0;
+            foreach (var post in targets)
+            {
+                try
+                {
+                    post.Tags = await Categories.AssignPrimaryAsync(Instance, _resource, post.Id, category, _previous);
+                    _done++;
+                }
+                catch (Exception ex)
+                {
+                    problems.Add($"„{post.Title}“: {ex.Message}");
+                }
+                await InvokeAsync(StateHasChanged);
+            }
+
+            _message = $"{_done} von {_total} {(_resource == "pages" ? "Seiten" : "Beiträgen")} haben jetzt „{category.Name}“ als Hauptkategorie.";
+            _targetTagId = category.Id;
+            _newTagName = "";
+            if (problems.Count > 0) _error = string.Join(" ", problems);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Zuweisen der Hauptkategorie fehlgeschlagen");
+            _error = $"Zuweisen fehlgeschlagen: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+            _total = 0;
+        }
+    }
+
+    private static string StatusText(string status) => status switch
+    {
+        "published" => "veröffentlicht",
+        "draft" => "Entwurf",
+        "scheduled" => "geplant",
+        "sent" => "nur E-Mail",
+        _ => status
+    };
+}

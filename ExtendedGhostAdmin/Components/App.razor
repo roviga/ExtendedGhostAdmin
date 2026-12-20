@@ -1,0 +1,41 @@
+﻿<!DOCTYPE html>
+<html lang="de">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <base href="/" />
+    <ResourcePreloader />
+    @* Bootstrap 5.3.2 und Bootstrap Icons 1.11.3 liegen in der App (wwwroot/lib, Prüfsummen gegen das Original geprüft) – kein CDN nötig *@
+    <link rel="stylesheet" href="@Assets["lib/bootstrap/css/bootstrap.min.css"]" />
+    <link rel="stylesheet" href="@Assets["lib/bootstrap-icons/bootstrap-icons.min.css"]" />
+    <link rel="stylesheet" href="@AppVersion.Url(Assets["app.css"])" />
+    <link rel="stylesheet" href="@AppVersion.Url(Assets["ExtendedGhostAdmin.styles.css"])" />
+    <ImportMap />
+    <HeadOutlet />
+</head>
+
+<body>
+    <Routes />
+    <ReconnectModal />
+    <script src="@Assets["lib/bootstrap/js/bootstrap.bundle.min.js"]"></script>
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+    <script>
+        // WP-Import: Protokoll nach neuen Zeilen ans Ende rollen, bei Rückfragen ins Antwortfeld
+        window.wp2ghost = {
+            scrollToEnd: (id) => { const e = document.getElementById(id); if (e) e.scrollTop = e.scrollHeight; },
+            focus: (id) => { const e = document.getElementById(id); if (e) e.focus(); }
+        };
+
+        window.downloadFileFromBase64 = (fileName, base64, contentType) => {
+            const link = document.createElement('a');
+            link.href = 'data:' + contentType + ';base64,' + base64;
+            link.download = fileName;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        };
+    </script>
+</body>
+
+</html>
