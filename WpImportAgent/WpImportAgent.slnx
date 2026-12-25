@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="../WpImportCore/WpImportCore.csproj" />
+  <Project Path="WpImportAgent.csproj" />
+</Solution>

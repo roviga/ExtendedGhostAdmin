@@ -10,6 +10,8 @@ ghost-instances.json
 social-settings.json
 travel-map-settings.json
 appsettings.Development.json
+agent.local.json
+wp-import-data/
 logs/
 *.db
 *.db-shm

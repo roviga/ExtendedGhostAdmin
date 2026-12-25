@@ -11,7 +11,7 @@ Bitte beschreibe das Problem, die betroffene Version und die Schritte zum Nachvo
 ## Hinweise für den Betrieb
 
 - Ändere das Standardpasswort in `AppSettings:Password` (appsettings.json oder Umgebungsvariable `AppSettings__Password`).
-  Solange es gilt, schreibt die App beim Start eine Warnung ins Protokoll.
+  Solange es gilt, ist die Anmeldung gesperrt.
 - Die Datei `ghost-instances.json` enthält Schlüssel im Klartext. Sie darf nicht in ein Repository und nicht auf
   öffentlich erreichbare Pfade gelangen.
 - Die App sollte nur über HTTPS oder in einem geschützten Netz betrieben werden.

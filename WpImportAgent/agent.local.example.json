@@ -1,0 +1,7 @@
+{
+  "Agent": {
+    "ServerUrl": "https://admin.beispiel.example",
+    "AgentKey": "DEIN_LANGER_ZUFALLSSCHLUESSEL",
+    "DataDir": "D:\\WpImport"
+  }
+}
