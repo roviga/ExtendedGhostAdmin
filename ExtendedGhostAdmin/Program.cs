@@ -253,17 +253,6 @@ app.UseHttpsRedirection();
 // Standard wwwroot
 app.UseStaticFiles();
 
-// Zusätzlich: start.jpg aus dem App-Root ausliefern
-var rootImagePath = Path.Combine(app.Environment.ContentRootPath, "start.jpg");
-if (File.Exists(rootImagePath))
-{
-    app.UseStaticFiles(new StaticFileOptions
-    {
-        FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(app.Environment.ContentRootPath),
-        RequestPath = "/start-image"
-    });
-}
-
 // WP-Import-Agent: falscher Schlüssel → 401 schon vor dem Verbindungsaufbau, damit der Agent den Grund klar melden kann
 if (wpImport.IsAgent)
 {
@@ -289,6 +278,11 @@ app.MapRazorComponents<App>()
 // Verbindung für den WP-Import-Agenten am PC (meldet sich mit WpImport:AgentKey an, nicht per Login)
 if (wpImport.IsAgent)
     app.MapHub<WpImportAgentHub>(WpImportAgentHub.Path);
+
+// Startbild der Anmeldeseite: nur diese eine Datei. Den App-Root nie als Ordner freigeben, dort liegen Passwort und API-Schlüssel
+var startImagePath = Path.Combine(app.Environment.ContentRootPath, "start.jpg");
+app.MapGet("/start-image/start.jpg", () => File.Exists(startImagePath) ? Results.File(startImagePath, "image/jpeg") : Results.NotFound())
+    .AllowAnonymous();
 
 // Authentication API endpoints
 app.MapPost("/auth/login", async (HttpContext context, AuthService authService, ILogger<Program> logger) =>
